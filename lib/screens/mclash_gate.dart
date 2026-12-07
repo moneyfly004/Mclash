@@ -36,12 +36,18 @@ MclashGateStage stageFor(
   bool? loggedIn, {
   bool preparing = false,
   bool prepareFailed = false,
+  bool validating = false,
 }) {
   if (loggedIn == null) {
     return MclashGateStage.loading;
   }
   if (!loggedIn) {
     return MclashGateStage.login;
+  }
+  // 启动时先验证会话（旧 token 过期/被服务端作废）：验证期间不要进主界面，
+  // 否则会先闪一下「账号信息读取失败」的破页面再被迫退登录。
+  if (validating) {
+    return MclashGateStage.preparing;
   }
   if (prepareFailed) {
     return MclashGateStage.prepareFailed;
@@ -64,6 +70,9 @@ class MclashGate extends StatefulWidget {
 class _MclashGateState extends State<MclashGate> with WidgetsBindingObserver {
 
   bool? _loggedIn;
+
+  /// 启动时正在验证会话是否仍然有效（旧 token 可能已在服务端失效）。
+  bool _validating = false;
 
   bool _preparing = false;
   bool _prepareFailed = false;
@@ -200,13 +209,35 @@ class _MclashGateState extends State<MclashGate> with WidgetsBindingObserver {
   }
 
   Future<void> _restore() async {
-
     final ok = await MclashApi.restore();
     if (!mounted) {
       return;
     }
-    setState(() => _loggedIn = ok);
-    if (ok) {
+    if (!ok) {
+      setState(() => _loggedIn = false);
+      return;
+    }
+    // 有本地会话，但 token 可能已过期/被作废（重装后沿用旧数据时最常见）。
+    // 先走一次账号刷新：401 会触发本地退登 + 切回登录页；网络不通则保留
+    // 会话继续用缓存，最多等 5 秒，避免拖慢启动。
+    setState(() {
+      _loggedIn = true;
+      _validating = true;
+    });
+    try {
+      await MclashAccountService.instance
+          .refresh()
+          .timeout(const Duration(seconds: 5));
+    } catch (_) {}
+    if (!mounted) {
+      return;
+    }
+    final stillLoggedIn = MclashApi.isLoggedIn;
+    setState(() {
+      _validating = false;
+      _loggedIn = stillLoggedIn;
+    });
+    if (stillLoggedIn) {
       _onLoggedIn(forceSync: false);
     }
   }
@@ -227,6 +258,7 @@ class _MclashGateState extends State<MclashGate> with WidgetsBindingObserver {
       _loggedIn,
       preparing: _preparing,
       prepareFailed: _prepareFailed,
+      validating: _validating,
     );
     switch (stage) {
       case MclashGateStage.login:

@@ -150,6 +150,25 @@ Future<String> getApplicationSupportDir() async {
   if (cached != null && cached.isNotEmpty) {
     return cached;
   }
+  // Windows 专用：固定数据目录，绝不跟着 exe 的 Company/Product 版本信息走。
+  //
+  // 真机事故：path_provider 在 Windows 上按 exe 的 VersionInfo 拼
+  // `%APPDATA%\<Company>\<Product>`，我们打包元数据是 Company=mclash /
+  // Product=mclash → 实际目录变成 `%APPDATA%\mclash\mclash`，而旧版本用的是
+  // `%APPDATA%\top.moneyfly.mclash`。用户「重装/升级之后」就会出现两套数据：
+  // 新目录里 session.secure 是空壳或旧 token、account_cache 缺失 → 界面报
+  // 「账号信息读取失败：登录可能已过期或网络不通」，怎么重试都恢复不了。
+  // 这里改成与打包元数据无关的稳定目录，并把新旧目录里较新的文件合并进来。
+  if (Platform.isWindows) {
+    final stable = _windowsStableSupportDir();
+    if (stable != null) {
+      try {
+        await _ensureWindowsDataDir(stable);
+      } catch (_) {}
+      _appSupportDirCache = stable;
+      return stable;
+    }
+  }
   try {
     final d = await getApplicationSupportDirectory();
     if (!await d.exists()) {
@@ -182,5 +201,105 @@ Future<String> getApplicationSupportDir() async {
     }
     _appSupportDirCache = fallback.path;
     return fallback.path;
+  }
+}
+
+/// Windows 上固定使用的数据目录（与 exe 元数据/版本无关）。
+String? _windowsStableSupportDir() {
+  final appData = Platform.environment['APPDATA'];
+  if (appData == null || appData.isEmpty) {
+    return null;
+  }
+  return p.join(appData, 'top.moneyfly.mclash');
+}
+
+/// 创建 Windows 数据目录，并把历史目录里**更新**的数据合并进来。
+///
+/// 历史路径（按旧打包元数据）：
+/// - `%APPDATA%\mclash\mclash`（path_provider 按 Company/Product 生成）
+/// - `%APPDATA%\mclash`
+/// 只合并较新文件，绝不覆盖目标目录里更新的数据；缓存/日志/内核目录跳过。
+Future<void> _ensureWindowsDataDir(String target) async {
+  final dir = Directory(target);
+  if (!await dir.exists()) {
+    await dir.create(recursive: true);
+  }
+  if (!Platform.isWindows) {
+    return;
+  }
+  final appData = Platform.environment['APPDATA'];
+  if (appData == null || appData.isEmpty) {
+    return;
+  }
+  final legacy = <String>[
+    p.join(appData, 'mclash', 'mclash'),
+    p.join(appData, 'mclash'),
+  ];
+  for (final path in legacy) {
+    if (path == target) {
+      continue;
+    }
+    try {
+      final from = Directory(path);
+      if (await from.exists()) {
+        await _mergeNewerFiles(from, dir);
+      }
+    } catch (_) {}
+  }
+}
+
+const _kWndSkipTopDirs = <String>{
+  'cache',
+  'Cache',
+  'kernel',
+  'webviewCache',
+  'Code Cache',
+  'GPUCache',
+  'blob_storage',
+};
+
+Future<void> _mergeNewerFiles(Directory from, Directory to) async {
+  await for (final entity
+      in from.list(recursive: true, followLinks: false)) {
+    final rel = p.relative(entity.path, from: from.path);
+    if (rel.isEmpty) {
+      continue;
+    }
+    final top = p.split(rel).first;
+    if (_kWndSkipTopDirs.contains(top)) {
+      continue;
+    }
+    final name = p.basename(entity.path);
+    if (name.endsWith('.log') ||
+        name.endsWith('.tmp') ||
+        name == 'cache.db' ||
+        name == 'kernel.pid' ||
+        name.endsWith('.mmdb') ||
+        name.endsWith('.dat') ||
+        name.endsWith('.zip') ||
+        name.endsWith('.db')) {
+      // 缓存 / 内核数据 / 日志不迁移：会重新生成，搬过来只会拖慢首次启动
+      continue;
+    }
+    if (entity is Directory) {
+      await Directory(p.join(to.path, rel)).create(recursive: true);
+      continue;
+    }
+    if (entity is! File) {
+      continue;
+    }
+    final stat = await entity.stat();
+    if (stat.size > 64 * 1024 * 1024) {
+      continue;
+    }
+    final dest = File(p.join(to.path, rel));
+    if (await dest.exists()) {
+      final destStat = await dest.stat();
+      if (!stat.modified.isAfter(destStat.modified)) {
+        continue;
+      }
+    }
+    await dest.parent.create(recursive: true);
+    await entity.copy(dest.path);
   }
 }

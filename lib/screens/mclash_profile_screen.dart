@@ -680,10 +680,26 @@ class _MclashProfileScreenState extends LasyRenderingState<MclashProfileScreen>
             ),
             Align(
               alignment: Alignment.centerRight,
-              child: TextButton(
-                key: const ValueKey("profile-retry"),
-                onPressed: _loading ? null : _load,
-                child: Text(t.meScreen.retry),
+              child: Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  TextButton(
+                    key: const ValueKey("profile-retry"),
+                    onPressed: _loading ? null : _load,
+                    child: Text(t.meScreen.retry),
+                  ),
+                  // 旧 token 已失效时「重试」永远失败：给一条明确的
+                  // 「重新登录」出口，避免用户卡在破页面里无路可走。
+                  TextButton(
+                    key: const ValueKey("profile-relogin"),
+                    onPressed: _loading
+                        ? null
+                        : () async {
+                            await MclashApi.logout();
+                          },
+                    child: const Text("重新登录"),
+                  ),
+                ],
               ),
             ),
           ],

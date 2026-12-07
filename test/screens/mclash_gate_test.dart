@@ -45,6 +45,18 @@ void main() {
       );
     });
 
+    test('已登录但正在验证会话（旧 token 可能已失效）→ 准备页，不先闪主界面', () {
+      expect(
+        stageFor(true, validating: true),
+        MclashGateStage.preparing,
+        reason: '重装后沿用旧 token 时，先验证再进主界面，避免闪一下「账号信息读取失败」',
+      );
+    });
+
+    test('会话验证失败已退登 → 登录页（验证态不会盖住登出）', () {
+      expect(stageFor(false, validating: true), MclashGateStage.login);
+    });
+
     test('未登录时准备态不生效（登录页优先）', () {
       expect(
         stageFor(false, preparing: true, prepareFailed: true),
