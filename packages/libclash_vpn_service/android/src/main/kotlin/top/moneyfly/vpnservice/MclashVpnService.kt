@@ -311,6 +311,14 @@ class MclashVpnService : VpnService() {
     
     private var tunFd: Int = 0
 
+    /// TUN 的 ParcelFileDescriptor。
+    ///
+    /// 真机/模拟器实测 bug：旧实现 `detachFd()` 只拿 fd 号，stopBox() 里把 tunFd
+    /// 置 0 却没有 close —— VPN 的 TUN 接口因此一直存在（内核已停、系统仍把全部
+    /// 流量路由进死 TUN），表现就是「断开后整机没网，只能强杀 App 才恢复」。
+    /// 这里保留 PFD，停止时显式 close，让 Android 撤掉 VPN 网络与 tun0。
+    private var tunPfd: ParcelFileDescriptor? = null
+
     
     private val coreExecutor = Executors.newSingleThreadExecutor()
 
@@ -398,8 +406,8 @@ class MclashVpnService : VpnService() {
                 Log.w(TAG, "stop previous kernel: ${e.message}")
             }
         }
-        if (tunFd > 0 && !Mihomelib.running()) {
-            tunFd = 0
+        if (tunPfd != null && !Mihomelib.running()) {
+            closeTunPfd()
         }
 
         lastStartError = null
@@ -447,12 +455,13 @@ class MclashVpnService : VpnService() {
         var fd = 0
         if (needTun) {
             try {
-                fd = establishTun(ipv6)
+                tunPfd = establishTun(ipv6)
             } catch (e: Exception) {
                 lastStartError = "建立 TUN 失败：${e.message}"
                 setState("disconnected")
                 return
             }
+            fd = tunPfd?.fd ?: 0
             if (fd <= 0) {
                 lastStartError =
                         "建立 TUN 失败：未获得 VPN 授权或已被其它 VPN 占用。\n" +
@@ -482,7 +491,7 @@ class MclashVpnService : VpnService() {
     }
 
     
-    private fun establishTun(ipv6: Boolean): Int {
+    private fun establishTun(ipv6: Boolean): ParcelFileDescriptor? {
         val builder =
                 Builder()
                         .setSession("Mclash")
@@ -505,8 +514,7 @@ class MclashVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
-        val pfd: ParcelFileDescriptor = builder.establish() ?: return 0
-        return pfd.detachFd()
+        return builder.establish()
     }
 
     @Synchronized
@@ -520,9 +528,23 @@ class MclashVpnService : VpnService() {
             Log.w(TAG, "stop kernel: ${e.message}")
         }
         running = false
-        tunFd = 0
+        // 必须 close：否则 tun0/VPN 网络会残留，断开后系统仍把流量路由进死 TUN。
+        closeTunPfd()
         setWakeLock(false)
         setState("disconnected")
+    }
+
+    private fun closeTunPfd() {
+        tunFd = 0
+        val pfd = tunPfd
+        tunPfd = null
+        if (pfd != null) {
+            try {
+                pfd.close()
+            } catch (e: Exception) {
+                Log.w(TAG, "close tun fd: ${e.message}")
+            }
+        }
     }
 
     override fun onRevoke() {
@@ -535,6 +557,8 @@ class MclashVpnService : VpnService() {
         super.onDestroy()
         if (running) {
             coreExecutor.execute { stopBox() }
+        } else {
+            closeTunPfd()
         }
         setWakeLock(false)
     }

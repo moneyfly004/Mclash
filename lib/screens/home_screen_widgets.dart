@@ -469,11 +469,14 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
                   value: ClashConfigsMode.global.index,
                   text: tcontext.meta.global,
                 ),
-                // 第三段由「直连」改为「TUN」。
-                // 直连（完全不代理）在主页上没有使用场景，而 TUN 是桌面端高频
-                // 切换的开关（接管全部流量）。分段值 2 与 ClashConfigsMode.direct
-                // 的 index 相同，但语义是「TUN 开关状态」，不再走 mclashSetMode。
-                const SegemntedElevatedButtonItem(value: 2, text: "TUN"),
+                // 第三段「TUN」只在桌面端显示。
+                //
+                // Android 的联网本身就是通过 VpnService 建 TUN（`need_tun: true`、
+                // `tunEnabledByUser()` 恒为 true），TUN 是**强制且唯一**的数据通路，
+                // 没有「关掉 TUN 用系统代理」这种模式 —— 所以 Android 只有
+                // 「规则 / 全局」两种模式，多出来的 TUN 段只会让用户以为能关。
+                if (!Platform.isAndroid)
+                  const SegemntedElevatedButtonItem(value: 2, text: "TUN"),
               ],
               selected: _homeSegmentIndex(),
               padding: const EdgeInsets.fromLTRB(0, 3, 0, 3),
@@ -565,7 +568,8 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
   /// 历史上 index 2 表示「直连」，该段已被换成 TUN；直连模式下没有可高亮
   /// 的分段，回落到「规则」，避免把 TUN 误显示为已开启。
   int _homeSegmentIndex() {
-    if (SettingManager.getConfig().tunEnabled) {
+    // Android 永远走 VPN(TUN)，没有可切换的 TUN 段（见上方 segments 注释）
+    if (!Platform.isAndroid && SettingManager.getConfig().tunEnabled) {
       return 2;
     }
     final idx = ClashSettingManager.getConfigsMode().index;
