@@ -11,7 +11,10 @@ class AppDelegate: FlutterAppDelegate {
     override func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows flag: Bool) -> Bool {
         if !flag {
             for window in sender.windows {
-                 if !window.isVisible {
+                // 启动阶段窗口是透明的（等 Flutter 首帧）；用户从 Dock 重新打开时
+                // 必须保证不透明，否则会出现「点了图标窗口看不见」。
+                window.alphaValue = 1
+                if !window.isVisible {
                     window.setIsVisible(true)
                 }
                 window.makeKeyAndOrderFront(self)

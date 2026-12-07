@@ -276,6 +276,7 @@ class KernelConfigSanitizer {
   static KernelConfigSanitizeResult sanitize(Map<String, dynamic> config) {
     final rejections = <KernelProxyRejection>[];
     final suspicious = <String>[];
+    final warnings = <String>[];
     final removedGroups = <String>[];
     final keptNames = <String>{};
     final droppedNames = <String>{};
@@ -322,6 +323,31 @@ class KernelConfigSanitizer {
       for (final name in droppedNames)
         if (!keptNames.contains(name)) name,
     };
+
+    // ---- 1.5) TUN 数据通路：auto-route 开启时必须 auto-detect-interface=true ----
+    //
+    // 真机事故（按用户观察定位）：订阅模板给的是
+    //   tun: { enable: true, auto-route: true, auto-detect-interface: false }
+    // 规则/全局模式一切正常，一开 TUN 就"所有节点都连不上、整机断网"。
+    // 内核日志证据：
+    //   [TCP] dial 🐟 漏网之鱼 ... 172.19.0.1:64690(mihomo) --> 103.78.242.95:48502
+    //   error: connect error
+    // 源地址 172.19.0.1 就是 TUN 网卡 —— 内核**自己到代理节点的出站连接也被
+    // TUN 路由劫持了**，于是每个节点 dial 都失败（看起来像"所有节点都挂了"）。
+    // 打开 auto-detect-interface 后，内核会把该连接绑定到物理网卡
+    // （日志：[TUN] Auto detect interface for 1.2.3.4 --> en1），实测代理链路立刻恢复。
+    final tun = config["tun"];
+    if (tun is Map) {
+      final tunEnabled = tun["enable"] == true;
+      final autoRoute = tun["auto-route"] != false; // 缺省即 true
+      if (tunEnabled && autoRoute && tun["auto-detect-interface"] != true) {
+        tun["auto-detect-interface"] = true;
+        warnings.add(
+          "TUN：订阅里 auto-detect-interface=false，已强制改为 true"
+          "（否则内核自身出站会被 TUN 劫持，所有代理节点都会连不上）",
+        );
+      }
+    }
 
     // ---- 2) proxy-groups：清掉指向已剔除节点的成员；被清空的分组自己也得删 ----
     final groups = config["proxy-groups"];
@@ -440,7 +466,6 @@ class KernelConfigSanitizer {
       }
     }
 
-    final warnings = <String>[];
     if (rejections.isNotEmpty) {
       warnings.add(
         "已剔除 ${rejections.length} 个内核会拒绝的节点："
@@ -735,37 +760,282 @@ Future<KernelConfigResult> buildKernelConfig(
   );
 }
 
-/// 规则模式下强制走代理的域名（社媒 / AI）。
+/// 规则模式下强制走代理的域名（社媒 / AI 平台）。
 ///
-/// 只影响 **rule 模式**：global 模式所有流量都走 GLOBAL 选择器，不看规则。
+/// ## 为什么必须在**客户端**兜一层
+/// 订阅是服务端可控的，实测订阅规则会把这类站点落到直连，典型三种：
+///   1. 兜底规则 `MATCH,🐟 漏网之鱼`，而用户把「漏网之鱼」选成了「直连」；
+///   2. `DOMAIN-SUFFIX,cn,🎯 全球直连` / `GEOIP,CN` —— kimi.cn、智谱、通义
+///      （aliyuncs.com）这类域名被整体判成国内直连；
+///   3. 订阅更新后规则顺序变化，某个更宽的直连规则抢在前面。
+/// 真机反馈就是「规则模式下领英 / TikTok / ChatGPT 打不开，切全局才行」。
+/// 所以客户端在规则**最前面**插入这组 `DOMAIN-SUFFIX`（优先级最高），
+/// 不受订阅规则顺序、兜底组选择影响；**全局模式走 GLOBAL、不看规则**，不受影响。
+///
+/// ## 维护约定
+/// - 只放**国际**社媒/AI（被墙或需要海外出口 IP 才有完整体验）；
+///   国内可直连的 AI 故意不放，见 [kAlwaysDirectCnAiSuffixes]；
+/// - 用 `DOMAIN-SUFFIX` 匹配，只写能覆盖子域的母域（`api.openai.com` 由
+///   `openai.com` 覆盖，不重复列）；
+/// - 新增平台时**同时**更新 `test/libclash_vpn_service/always_proxy_rules_regression_test.dart`
+///   的覆盖清单（回归测试会核对「清单里的每个域名都生成了规则」）。
 const List<String> kAlwaysProxyDomainSuffixes = <String>[
-  // —— 社媒 ——
-  'linkedin.com',
-  'licdn.com',
+  // ═══════════════════════ 社媒 / 内容平台 ═══════════════════════
+  // TikTok / 字节海外
   'tiktok.com',
   'tiktokv.com',
   'tiktokcdn.com',
+  'tiktokcdn-us.com',
+  'tiktokcdn-eu.com',
   'ttwstatic.com',
   'musical.ly',
   'byteoversea.com',
   'ibytedtos.com',
-  // —— AI ——
+  'ipstatp.com',
+  'snssdk.com',
+  // LinkedIn
+  'linkedin.com',
+  'licdn.com',
+  'lnkd.in',
+  // X / Twitter
+  'x.com',
+  'twitter.com',
+  'twimg.com',
+  't.co',
+  'twttr.com',
+  // Meta（Facebook / Instagram / Threads / Messenger / WhatsApp）
+  'facebook.com',
+  'fb.com',
+  'fbcdn.net',
+  'fbsbx.com',
+  'fb.me',
+  'fbwat.ch',
+  'messenger.com',
+  'meta.com',
+  'instagram.com',
+  'cdninstagram.com',
+  'threads.net',
+  'threads.com',
+  'whatsapp.com',
+  'whatsapp.net',
+  'wa.me',
+  // Telegram
+  'telegram.org',
+  'telegram.me',
+  'cdn-telegram.org',
+  't.me',
+  'tdesktop.com',
+  'telesco.pe',
+  // YouTube / Google 视频
+  'youtube.com',
+  'youtu.be',
+  'ytimg.com',
+  'googlevideo.com',
+  'youtube-nocookie.com',
+  'yt3.ggpht.com',
+  'youtubei.googleapis.com',
+  // Reddit
+  'reddit.com',
+  'redd.it',
+  'redditmedia.com',
+  'redditstatic.com',
+  'redditblog.com',
+  'reddithelp.com',
+  // Discord
+  'discord.com',
+  'discord.gg',
+  'discordapp.com',
+  'discordapp.net',
+  'discord.media',
+  'discordstatus.com',
+  // Snapchat
+  'snapchat.com',
+  'snap.com',
+  'sc-cdn.net',
+  // Pinterest
+  'pinterest.com',
+  'pinimg.com',
+  // Twitch
+  'twitch.tv',
+  'ttvnw.net',
+  'jtvnw.net',
+  'twitchcdn.net',
+  // 其它国际社媒/内容
+  'tumblr.com',
+  'quora.com',
+  'quoracdn.net',
+  'medium.com',
+  'substack.com',
+  'substackcdn.com',
+  'vk.com',
+  'vk.me',
+  'userapi.com',
+  'vk-cdn.net',
+  'line.me',
+  'line-apps.com',
+  'line-scdn.net',
+  'lin.ee',
+  'kakao.com',
+  'kakaocdn.net',
+  'kakaocorp.com',
+  'mastodon.social',
+  'mastodon.online',
+  'mastodon.world',
+  'mstdn.social',
+  'bsky.app',
+  'bsky.social',
+  'clubhouse.com',
+
+  // ═══════════════════════ AI 平台 ═══════════════════════
+  // OpenAI / ChatGPT / Sora
   'openai.com',
   'chatgpt.com',
   'oaistatic.com',
   'oaiusercontent.com',
+  'openaiapi-site.azureedge.net',
+  'chatgpt.livekit.cloud',
+  'sora.com',
+  // Anthropic / Claude
   'anthropic.com',
   'claude.ai',
-  'gemini.google.com',
+  'claude.com',
+  'claudeusercontent.com',
+  // Google Gemini / DeepMind / AI Studio
+  'gemini.google',
+  'bard.google',
+  'generativelanguage.googleapis.com',
+  'aistudio.google.com',
+  'makersuite.google.com',
+  'ai.google.dev',
+  'deepmind.google',
+  'deepmind.com',
+  'notebooklm.google',
+  // Perplexity
   'perplexity.ai',
-  'poe.com',
-  'midjourney.com',
-  'huggingface.co',
+  // xAI / Grok
+  'x.ai',
+  'grok.com',
+  // Microsoft Copilot / GitHub Copilot
   'copilot.microsoft.com',
+  'copilot.com',
+  'githubcopilot.com',
+  'copilot-proxy.githubusercontent.com',
+  // Poe / Character.AI
+  'poe.com',
+  'poecdn.net',
+  'character.ai',
+  'characterai.com',
+  // 图像 / 视频 / 音频生成
+  'midjourney.com',
+  'runwayml.com',
+  'stability.ai',
+  'suno.com',
+  'suno.ai',
+  'elevenlabs.io',
+  'elevenlabs.com',
+  // 模型社区 / 推理服务
+  'huggingface.co',
+  'hf.co',
+  'civitai.com',
+  'replicate.com',
+  'openrouter.ai',
+  'groq.com',
+  'together.ai',
+  'together.xyz',
+  'deepseek.com',
+  'mistral.ai',
+  'cohere.com',
+  'cohere.ai',
+  'ollama.com',
+  'ollama.ai',
+  'lmstudio.ai',
+  'dify.ai',
+  // AI 搜索 / 助手 / Agent
+  'you.com',
+  'phind.com',
+  'jasper.ai',
+  'copy.ai',
+  'manus.im',
+  // 国际版国内大模型（.ai / .com / .io 国际站；.cn 站点见下一段说明）
+  'qwen.ai',
+  'qwenlm.ai',
+  'moonshot.ai',
+  'kimi.ai',
+  'kimi.com',
+  'z.ai',
+  'minimax.io',
+  'minimaxi.com',
+  'hailuo.ai',
+  // AI 应用构建平台
+  'v0.dev',
+  'bolt.new',
+  'lovable.dev',
 ];
 
-/// Find a selector capable of reaching a declared proxy or provider.
-/// Capability does not guarantee the group's persisted runtime selection.
+/// **故意不强制代理**的国内 AI 平台（仅用于文档与回归测试断言）。
+///
+/// 这些服务在国内可直连、部分还会拒绝海外出口 IP；强行走代理只会更慢甚至
+/// 不可用，所以规则模式下保持订阅原有的「国内直连」判定：
+/// - Kimi / 月之暗面：`moonshot.cn`、`kimi.moonshot.cn`
+/// - 智谱 / 清言：`zhipuai.cn`、`bigmodel.cn`
+/// - 通义 / 百炼：`dashscope.aliyuncs.com`、`bailian.console.aliyun.com`
+/// - 豆包 / 火山：`volces.com`、`doubao.com`
+/// - 文心一言：`yiyan.baidu.com`、`ernie.baidu.com`
+/// - 讯飞星火：`xfyun.cn`
+///
+/// 如果确实要连国内 AI 也走代理，把对应域名加到
+/// [kAlwaysProxyDomainSuffixes] 即可（回归测试里 `kAlwaysDirectCnAiSuffixes`
+/// 与强制代理清单是互斥断言，加进去时记得同步移除）。
+const List<String> kAlwaysDirectCnAiSuffixes = <String>[
+  'moonshot.cn',
+  'zhipuai.cn',
+  'bigmodel.cn',
+  'dashscope.aliyuncs.com',
+  'bailian.console.aliyun.com',
+  'volces.com',
+  'doubao.com',
+  'yiyan.baidu.com',
+  'ernie.baidu.com',
+  'xfyun.cn',
+];
+
+/// 主代理选择器的**优先名**（按顺序匹配）。
+/// 订阅命名五花八门，先按常见名字找，找不到再退回「第一个可到达真实节点的
+/// select 分组」。名字就是最强的语义信号，比按位置猜可靠。
+const List<String> kAlwaysProxyTargetPreferredNames = <String>[
+  '🚀 节点选择',
+  '🚀 Proxy',
+  '🚀 代理',
+  '节点选择',
+  '选择节点',
+  '节点代理',
+  '代理节点',
+  'PROXY',
+  'Proxy',
+  '代理',
+];
+
+/// 名字里带这些词的**分组不是**目标：它们要么是直连/拦截分组，要么是兜底组
+/// （用户可能把它选成直连）。把社媒/AI 指到这些分组等于没修。
+const List<String> kAlwaysProxyTargetDenyKeywords = <String>[
+  '直连',
+  'DIRECT',
+  '拦截',
+  'REJECT',
+  '拒绝',
+  '广告',
+  'AD',
+  'Block',
+  '漏网',
+  '兜底',
+  'Fallback',
+];
+
+/// 挑选「能把流量送到真实节点」的 select 分组（null = 这份配置没有可用目标）。
+///
+/// 判定：从分组出发 DFS，成员里能到达 `proxies`/`proxy-providers` 就算可达；
+/// 同时跳过直连/拦截/兜底类分组（见 [kAlwaysProxyTargetDenyKeywords]），
+/// 并优先使用 [kAlwaysProxyTargetPreferredNames] 里的常见主选择器名。
 String? alwaysProxyRuleTarget(Map<String, dynamic> config) {
   final rawGroups = config['proxy-groups'];
   if (rawGroups is! List) return null;
@@ -819,10 +1089,37 @@ String? alwaysProxyRuleTarget(Map<String, dynamic> config) {
     }
   }
 
+  bool isSelect(String name) {
+    final type = groups[name]?['type']?.toString().toLowerCase();
+    return type == 'select' || type == 'selector';
+  }
+
+  bool denied(String name) {
+    final upper = name.toUpperCase();
+    // 'AD' 用大写单词匹配，避免误伤 'Broadcast' / 'Shadow' 这类名字
+    for (final keyword in kAlwaysProxyTargetDenyKeywords) {
+      if (keyword == 'AD') {
+        if (RegExp(r'(^|[^A-Z])AD([^A-Z]|$)').hasMatch(upper)) return true;
+      } else if (upper.contains(keyword.toUpperCase())) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  // ① 先按常见主选择器名字找（最稳的语义信号）
+  for (final preferred in kAlwaysProxyTargetPreferredNames) {
+    if (groups.containsKey(preferred) &&
+        isSelect(preferred) &&
+        !denied(preferred) &&
+        reachable(preferred, <String>{})) {
+      return preferred;
+    }
+  }
+  // ② 再退回「第一个可到达真实节点、且不像直连/拦截/兜底」的 select 分组
   for (final entry in groups.entries) {
-    final type = entry.value['type']?.toString().toLowerCase();
-    if ((type == 'select' || type == 'selector') &&
-        entry.key.isNotEmpty &&
+    if (isSelect(entry.key) &&
+        !denied(entry.key) &&
         reachable(entry.key, <String>{})) {
       return entry.key;
     }
@@ -830,28 +1127,48 @@ String? alwaysProxyRuleTarget(Map<String, dynamic> config) {
   return null;
 }
 
-/// Prepend rules only when a proxy-capable selector exists.
+/// 把「社媒 / AI 强制走代理」规则**前置**到 `rules` 最前面。
+///
+/// 只影响 rule 模式：global 模式所有流量走 GLOBAL 选择器，不看规则。
+/// 找不到可用代理分组时**什么都不做**（宁可不修，也不能把配置改坏）。
 void injectAlwaysProxyRules(Map<String, dynamic> config, List<String> notes) {
   final target = alwaysProxyRuleTarget(config);
   if (target == null) return;
   final existing = config['rules'];
   final list = existing is List ? List<dynamic>.from(existing) : <dynamic>[];
+
+  // 去掉旧版本注入过的同域名规则（可能指向别处）+ 订阅里与我们对同一域名
+  // 但指到 DIRECT/其它组的重复项：同一域名留一条即可，避免巨大配置里出现
+  // 「前面 proxy、后面 direct」这种看着就让人怀疑的重复。
+  final covered = kAlwaysProxyDomainSuffixes.toSet();
+  final kept = <dynamic>[];
+  for (final rule in list) {
+    final text = rule?.toString() ?? '';
+    final parts = text.split(',');
+    final type = parts.isNotEmpty ? parts.first.trim().toUpperCase() : '';
+    final value = parts.length > 1 ? parts[1].trim().toLowerCase() : '';
+    if ((type == 'DOMAIN' || type == 'DOMAIN-SUFFIX') && covered.contains(value)) {
+      continue; // 由我们的前置规则统一接管
+    }
+    kept.add(rule);
+  }
+
   final prepend = <String>[
     for (final d in kAlwaysProxyDomainSuffixes) 'DOMAIN-SUFFIX,$d,$target',
   ];
-  // 已经在最前面就别重复插（多次 build 同一份配置时）
-  if (list.length >= prepend.length &&
+  // 幂等：多次 build 同一份配置时不要反复插入
+  bool prefixMatches(List<dynamic> list) =>
+      list.length >= prepend.length &&
       Iterable<int>.generate(prepend.length)
-          .every((i) => list[i] == prepend[i])) {
+          .every((i) => list[i] == prepend[i]);
+  if (prefixMatches(kept)) {
+    config['rules'] = kept;
     return;
   }
-  // Keep unrelated rules in order, without duplicating a partial prior prefix.
-  final injected = prepend.toSet();
-  config['rules'] = <dynamic>[
-    ...prepend,
-    ...list.where((rule) => !injected.contains(rule)),
-  ];
-  notes.add('已前置 ${prepend.length} 条「社媒/AI 走代理」规则（目标分组：$target）');
+  config['rules'] = <dynamic>[...prepend, ...kept];
+  notes.add(
+    '已前置 ${prepend.length} 条「社媒/AI 走代理」规则（目标分组：$target）',
+  );
 }
 
 Map<String, dynamic> deepCopyMap(Map src) {

@@ -272,11 +272,17 @@ class _MclashGateState extends State<MclashGate> with WidgetsBindingObserver {
         child: Column(
           mainAxisSize: MainAxisSize.min,
           children: [
+            Image(
+              image: AssetImage('assets/images/logo-round.png'),
+              width: 64,
+              height: 64,
+            ),
+            SizedBox(height: 18),
             SizedBox(
-              width: 28,
-              height: 28,
+              width: 22,
+              height: 22,
               child: RepaintBoundary(
-                child: CircularProgressIndicator(strokeWidth: 2.5),
+                child: CircularProgressIndicator(strokeWidth: 2.2),
               ),
             ),
             SizedBox(height: 16),
@@ -330,13 +336,24 @@ class _MclashGateState extends State<MclashGate> with WidgetsBindingObserver {
 
       return Scaffold(
         backgroundColor: Theme.of(context).colorScheme.surface,
-        body: const Center(
-          child: SizedBox(
-            width: 28,
-            height: 28,
-            child: RepaintBoundary(
-              child: CircularProgressIndicator(strokeWidth: 2.5),
-            ),
+        body: Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: const [
+              Image(
+                image: AssetImage('assets/images/logo-round.png'),
+                width: 64,
+                height: 64,
+              ),
+              SizedBox(height: 18),
+              SizedBox(
+                width: 22,
+                height: 22,
+                child: RepaintBoundary(
+                  child: CircularProgressIndicator(strokeWidth: 2.2),
+                ),
+              ),
+            ],
           ),
         ),
       );

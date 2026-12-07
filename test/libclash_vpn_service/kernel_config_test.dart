@@ -7,6 +7,51 @@ import 'package:path/path.dart' as p;
 import 'package:yaml/yaml.dart';
 
 void main() {
+  group('TUN 数据通路（真机事故：所有节点在 TUN 下都连不上）', () {
+    Map<String, dynamic> baseConfig() => <String, dynamic>{
+      'tun': <String, dynamic>{
+        'enable': true,
+        'device': 'Mclash',
+        'stack': 'gvisor',
+        'auto-route': true,
+        'auto-detect-interface': false,
+        'inet4-address': ['172.19.0.1/30'],
+      },
+      'proxies': <dynamic>[],
+    };
+
+    test('TUN+auto-route 开启 → 强制 auto-detect-interface=true', () {
+      final cfg = baseConfig();
+      final r = KernelConfigSanitizer.sanitize(cfg);
+      expect((cfg['tun'] as Map)['auto-detect-interface'], isTrue,
+          reason: 'false 会让内核自身出站被 TUN 劫持，导致所有代理节点都连不上');
+      expect(r.warnings.any((w) => w.contains('auto-detect-interface')), isTrue);
+    });
+
+    test('TUN 关闭时不强行改配置', () {
+      final cfg = baseConfig();
+      (cfg['tun'] as Map)['enable'] = false;
+      KernelConfigSanitizer.sanitize(cfg);
+      expect((cfg['tun'] as Map)['auto-detect-interface'], isFalse,
+          reason: '用户没开 TUN 就不该动这块配置');
+    });
+
+    test('auto-route 关闭（不接管系统路由）时保持原值', () {
+      final cfg = baseConfig();
+      (cfg['tun'] as Map)['auto-route'] = false;
+      KernelConfigSanitizer.sanitize(cfg);
+      expect((cfg['tun'] as Map)['auto-detect-interface'], isFalse);
+    });
+
+    test('已经是 true 时不重复告警', () {
+      final cfg = baseConfig();
+      (cfg['tun'] as Map)['auto-detect-interface'] = true;
+      final r = KernelConfigSanitizer.sanitize(cfg);
+      expect((cfg['tun'] as Map)['auto-detect-interface'], isTrue);
+      expect(r.warnings.any((w) => w.contains('auto-detect-interface')), isFalse);
+    });
+  });
+
   late Directory tmp;
 
   setUp(() async {

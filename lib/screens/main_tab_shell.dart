@@ -230,12 +230,19 @@ class _MainTabShellState extends State<MainTabShell> {
       index: _index,
       children: [
         for (var i = 0; i < _roots.length; i++)
-          RenderVisibility(
-            visible: i == _index,
-            child: Navigator(
-              key: _navKeys[i],
-              onGenerateRoute: (settings) =>
-                  MaterialPageRoute(builder: (_) => _roots[i], settings: settings),
+          // ⚠️ TickerMode 必须按当前 tab 开关：IndexedStack 会把**所有** tab 的
+          // widget 都建出来（只是不画），页面里的转圈/进度条只要不关 ticker 就会
+          // 以 60fps 一直跑 —— 实测首页空闲时 CPU 常驻 25%（风扇转、耗电、掉帧），
+          // 窗口一隐藏 CPU 立刻归零，就是"隐藏页的动画还在跑"。
+          TickerMode(
+            enabled: i == _index,
+            child: RenderVisibility(
+              visible: i == _index,
+              child: Navigator(
+                key: _navKeys[i],
+                onGenerateRoute: (settings) =>
+                    MaterialPageRoute(builder: (_) => _roots[i], settings: settings),
+              ),
             ),
           ),
       ],

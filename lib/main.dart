@@ -17,6 +17,7 @@ import 'package:mclash/app/utils/app_utils.dart';
 import 'package:mclash/app/utils/device_utils.dart';
 import 'package:mclash/app/utils/local_storage.dart';
 import 'package:mclash/app/utils/log.dart';
+import 'package:mclash/app/utils/secure_storage.dart';
 import 'package:mclash/app/utils/move_to_background_utils.dart';
 import 'package:mclash/app/utils/path_utils.dart';
 import 'package:mclash/app/utils/platform_utils.dart';
@@ -49,6 +50,9 @@ import 'package:flutter_single_instance/flutter_single_instance.dart';
 import 'package:mclash/mf/mclash_i18n.dart';
 
 List<String> processArgs = [];
+
+/// 启动计时器（main() 里创建；用于记录"首帧前各阶段耗时"）。
+Stopwatch? launchStartWatch;
 StartFailedReason? startFailedReason;
 String? startFailedReasonDesc;
 
@@ -59,6 +63,9 @@ const String kCloseActionAskedKey = 'closeActionAsked';
 const String kCloseActionQuitKey = 'closeActionQuit';
 
 void main(List<String> args) async {
+  // 启动耗时观测：首帧前每一段都记毫秒数，用户报的"打开黑屏很多秒"就能定位到具体阶段。
+  final launchSw = Stopwatch()..start();
+  launchStartWatch = launchSw;
   processArgs = args;
   WidgetsFlutterBinding.ensureInitialized();
   await LocaleSettings.useDeviceLocale();
@@ -94,7 +101,7 @@ Future<void> run(List<String> args) async {
       await AppUtils.initBuildinVersion();
       String buildVersion = AppUtils.getBuildinVersion();
       String exePath = Platform.resolvedExecutable;
-      Log.w(
+      Log.i(
         'launch $buildVersion $exePath, $args, ${Directory.current.absolute.path}, $profileDir',
       );
       String cache = await PathUtils.cacheDir();
@@ -198,7 +205,8 @@ Future<void> run(List<String> args) async {
   try {
     await FastCachedImageConfig.init(subDir: AppUtils.getName());
   } catch (err, stacktrace) {
-    Log.w("FastCachedImageConfig.init() exception: ${err.toString()}");
+    // 良性：图片缓存目录不可写（macOS TCC/路径变化）不影响使用，别占用 WARNING。
+    Log.d("FastCachedImageConfig.init() 跳过（可忽略）: ${err.toString()}");
   }
   if (Platform.isAndroid) {
     SystemUiOverlayStyle systemUiOverlayStyle = const SystemUiOverlayStyle(
@@ -221,7 +229,52 @@ Future<void> run(List<String> args) async {
   VPNService.connectGate = MclashEntitlement.guard;
   unawaited(MclashEntitlement.load());
 
+  final sw = launchStartWatch ?? (Stopwatch()..start());
+  Log.i("[perf] 启动：runApp 前耗时 ${sw.elapsedMilliseconds} ms");
   runApp(TranslationProvider(child: const MyApp()));
+  WidgetsBinding.instance.addPostFrameCallback((_) {
+    Log.i("[perf] 启动：首帧渲染完成 ${sw.elapsedMilliseconds} ms");
+    unawaited(_revealWindowAfterFirstFrame(sw));
+    // 首帧后再做需要读钥匙串的历史数据迁移（启动路径上做会卡黑屏）
+    unawaited(SecureStorage.migrateLegacyDidKeysAfterFirstFrame());
+  });
+}
+
+/// 首帧渲染完成后再把窗口显示出来（启动时窗口是透明的，见 MainFlutterWindow.swift）。
+///
+/// 这样「打开 App」的体验是：双击 → 窗口带着已渲染好的界面出现，
+/// 而不是先出现一块黑屏、过几秒界面才刷出来。
+Future<void> _revealWindowAfterFirstFrame(Stopwatch sw) async {
+  Future<void> reveal() async {
+    try {
+      await windowManager.setOpacity(1);
+      // 开机自启（--launch-at-startup）按产品要求不弹窗口，留在托盘。
+      final launchAtStartup = processArgs.contains(AppArgs.launchStartup);
+      if (!launchAtStartup) {
+        await windowManager.show();
+        await windowManager.focus();
+      }
+      Log.i("[perf] 启动：窗口已显示 ${sw.elapsedMilliseconds} ms");
+    } catch (e) {
+      Log.w("[perf] 启动：显示窗口失败（兜底强制显示）$e");
+      try {
+        await windowManager.show();
+      } catch (_) {}
+    }
+  }
+
+  // 兜底：万一首帧回调后窗口模块异常，3 秒后必须强制显示，不能让用户看不见窗口。
+  Future.delayed(const Duration(seconds: 3), () async {
+    try {
+      final visible = await windowManager.isVisible();
+      if (!visible) {
+        await windowManager.setOpacity(1);
+        await windowManager.show();
+      }
+    } catch (_) {}
+  });
+
+  await reveal();
 }
 
 Future<void> _ensureSingleInstanceOrExit() async {

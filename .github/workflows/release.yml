@@ -590,6 +590,21 @@ jobs:
           merge-multiple: true
           path: dist
 
+      - name: Delete existing release for this tag (rebuild)
+        # 重新构建同名版本（如 v0.0.6）时，先把旧 release 删掉，避免旧资产/旧更新说明残留。
+        # 用工作流自带的 GITHUB_TOKEN（release job 的 contents: write 足够）。
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          TAG="${{ github.ref_name }}"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "删除旧 release: $TAG"
+            gh release delete "$TAG" --yes || true
+          else
+            echo "没有旧 release: $TAG"
+          fi
+
       - name: Create the release and upload artifacts
         uses: softprops/action-gh-release@v2
         with:

@@ -6,12 +6,14 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:mclash/app/local_services/vpn_service.dart';
 import 'package:mclash/app/modules/profile_manager.dart';
+import 'package:mclash/app/modules/setting_manager.dart';
 import 'package:mclash/app/utils/log.dart';
 import 'package:mclash/mf/mclash_account_service.dart';
 import 'package:mclash/mf/mclash_node.dart';
 import 'package:mclash/mf/mclash_i18n.dart';
 import 'package:mclash/mf/mclash_node_autopick.dart';
 import 'package:mclash/mf/mclash_nodes_cache.dart';
+import 'package:mclash/mf/mclash_proxy_health.dart';
 import 'package:mclash/mf/mclash_speed_tester.dart';
 import 'package:mclash/mf/mclash_subscription_service.dart';
 import 'package:mclash/mf/mclash_subscription_nodes.dart';
@@ -33,6 +35,11 @@ class MclashNodesStore extends ChangeNotifier {
 
   /// 已经为哪个 epoch 启动了「连接后选路」流程（避免重复触发）。
   int _connectFlowEpoch = -1;
+
+  /// TUN 模式的保命看护：TUN 接管全机流量后，若节点其实不可用，整台电脑会断网。
+  /// 这里在前 45 秒内每 10 秒做一次真实代理探测，连续失败就自动断开（fail-open）。
+  Timer? _tunHealthTimer;
+  int _tunHealthFails = 0;
 
 
   bool _initialized = false;
@@ -157,6 +164,11 @@ class MclashNodesStore extends ChangeNotifier {
       _connectFlowEpoch = _connectEpoch;
       Log.i("MclashNodesStore: 连接成功，自动开始测速");
       unawaited(_onConnected(_connectEpoch));
+      // TUN 模式必须做「节点是否真的能出网」的保命检查：
+      // 节点失效时 TUN 会把整机流量带进黑洞，用户会以为电脑没网了。
+      if (SettingManager.getConfig().tunEnabled) {
+        unawaited(_guardTunHealth(_connectEpoch));
+      }
       return;
     }
     if (state == FlutterVpnServiceState.reasserting ||
@@ -164,6 +176,83 @@ class MclashNodesStore extends ChangeNotifier {
       return;
     }
     _connectEpoch++;
+    _stopTunHealthWatch();
+  }
+
+  void _stopTunHealthWatch() {
+    _tunHealthTimer?.cancel();
+    _tunHealthTimer = null;
+    _tunHealthFails = 0;
+  }
+
+  void _emitAutoPickNote(String note) {
+    autoPickNote = note;
+    notifyListeners();
+  }
+
+  /// TUN 保命看护：前 45 秒每 10 秒探测一次「当前节点能不能真的出网」。
+  Future<void> _guardTunHealth(int epoch) async {
+    _stopTunHealthWatch();
+    // 等内核/选路稳定后再探测，避免刚连上时的瞬断被误判
+    await Future<void>.delayed(const Duration(milliseconds: 1500));
+    if (epoch != _connectEpoch) {
+      return;
+    }
+    final ok = await _probeTunHealth(epoch, initial: true);
+    if (!ok || epoch != _connectEpoch) {
+      return;
+    }
+    _tunHealthTimer?.cancel();
+    _tunHealthTimer = Timer.periodic(const Duration(seconds: 10), (_) async {
+      if (epoch != _connectEpoch) {
+        _stopTunHealthWatch();
+        return;
+      }
+      await _probeTunHealth(epoch, initial: false);
+    });
+    Future<void>.delayed(const Duration(seconds: 45), () {
+      if (epoch == _connectEpoch) {
+        _stopTunHealthWatch();
+      }
+    });
+  }
+
+  /// 返回 false = 已经不再健康（或已 fail-open 断开）。
+  Future<bool> _probeTunHealth(int epoch, {required bool initial}) async {
+    final r = await MclashProxyHealth.ensureNodeAlive();
+    if (epoch != _connectEpoch) {
+      return false;
+    }
+    if (r.ok) {
+      _tunHealthFails = 0;
+      if (r.switched && r.node != null) {
+        if (MclashNodeAutoPick.fixedNode().isEmpty) {
+          await MclashNodeAutoPick.setFixedNode(r.node!);
+        }
+        _emitAutoPickNote(
+          MclashI18n.t.nodeAuto.autoSwitchedToUsable(target: r.node!),
+        );
+      }
+      return true;
+    }
+    _tunHealthFails++;
+    Log.w(
+      "ProxyHealth: TUN 健康检查失败（第 $_tunHealthFails 次）：${r.error}",
+    );
+    _emitAutoPickNote(MclashI18n.t.nodeAuto.noUsableNodePickOne);
+    // 初始检查失败 或 连续 2 次失败 → fail-open 断开：
+    // 内核一停，macOS 的 TUN 自动路由随之撤销，系统网络立刻恢复。
+    if (initial || _tunHealthFails >= 2) {
+      Log.w("ProxyHealth: 没有可用代理节点 → 自动断开（fail-open，恢复整机网络）");
+      _stopTunHealthWatch();
+      try {
+        await VPNService.stop();
+      } catch (e) {
+        Log.w("ProxyHealth: fail-open 断开失败 $e");
+      }
+      return false;
+    }
+    return false;
   }
 
   Future<void> _onConnected(int epoch) async {

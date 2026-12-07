@@ -99,6 +99,14 @@ abstract final class MclashEntitlement {
   @visibleForTesting
   static Future<bool> Function()? onlineVerifyOverride;
 
+  /// 测试注入：替代「从钥匙串读旧设备标识」（生产恒为 null）。
+  @visibleForTesting
+  static Future<String?> Function()? debugLegacyDidOverride;
+
+  /// 测试注入：替代「旧设备标识推导出的旧签名密钥」（生产恒为 null）。
+  @visibleForTesting
+  static Future<String?> Function()? debugLegacyKeyOverride;
+
   @visibleForTesting
   static Future<void> Function()? purgeOverride;
 
@@ -122,6 +130,13 @@ abstract final class MclashEntitlement {
   static bool _blockFatal = true;
 
   static bool _tampered = false;
+
+  /// 签名不匹配（本地授权数据/设备标识变化）—— 与"时钟回拨"分开记：
+  /// 前者在已登录且联网复核失败时可以放行（服务端仍会兜底），后者必须拦。
+  static bool _tamperedLocal = false;
+
+  /// 本次加载是否已尝试用钥匙串里的旧设备标识修复签名（避免反复递归）。
+  static bool _repairAttempted = false;
   static bool _purged = false;
 
   /// 升级播种的宽限窗口（比离线宽限更长）。
@@ -180,7 +195,24 @@ abstract final class MclashEntitlement {
     "reason": _blockReason,
   };
 
-  static Future<void> _persist() async {
+  /// 写入租约的串行队列。
+  ///
+  /// 必须是串行的：check() 里有 `unawaited(_persist())`（只更新 lastSeenAt），
+  /// 紧接着联网校验成功又会写一份"真正校验过"的租约。如果两次写并发，
+  /// 先入队但后完成的那份（字段是旧的/空的）会把好租约覆盖掉 ——
+  /// 表现就是偶发"联网校验成功了却又要校验/拒绝连接"。
+  static Future<void> _persistQueue = Future<void>.value();
+
+  static Future<void> _persist() {
+    final body = _body(); // 在 await 之前同步快照（避免被 load() 重置影响）
+    // 注意：不要在这里用 Future.timeout —— 它会在 widget 测试的 fake_async
+    // 里留下一个 pending timer，让整个测试报 "Pending timers"。
+    final next = _persistQueue.then((_) => _writeLeaseBody(body));
+    _persistQueue = next.catchError((Object _) {});
+    return next;
+  }
+
+  static Future<void> _writeLeaseBody(Map<String, dynamic> body) async {
     try {
       final key = await _signKey();
       if (key == null) {
@@ -188,11 +220,77 @@ abstract final class MclashEntitlement {
         return;
       }
       final f = await _file();
-      final body = _body();
       final payload = <String, dynamic>{...body, "sig": _signature(body, key)};
       await f.writeAsString(jsonEncode(payload), flush: true);
     } catch (e) {
       Log.w("MclashEntitlement: 写入授权租约失败 $e");
+    }
+  }
+
+  /// 把租约 body 的字段套到内存状态上（正常加载与"修复后重签"共用）。
+  static void _applyBody(Map<String, dynamic> map) {
+    _verifiedAt = DateTime.tryParse(map["verifiedAt"]?.toString() ?? "");
+    _expireAt = DateTime.tryParse(map["expireAt"]?.toString() ?? "");
+    _lastSeenAt = DateTime.tryParse(map["lastSeenAt"]?.toString() ?? "");
+    _blocked = map["blocked"] == true;
+    _blockFatal = map["blockFatal"] != false;
+    _blockReason = (map["reason"] ?? "").toString();
+  }
+
+  /// 尝试用「钥匙串里保留的旧设备标识」修复租约签名。
+  ///
+  /// 只有同时满足两条才修复（否则视为真的被改动，保持原拦截逻辑）：
+  ///   1. 钥匙串里存在一个与当前不同的旧 DID；
+  ///   2. 用旧 DID 算出的 HMAC **正好等于**租约里的签名 —— 这是"历史真租约"
+  ///      的强证据，用户自己编不出来（普通改文件不会恰好匹配旧密钥）。
+  static Future<bool> _tryRepairLeaseWithLegacyDid(
+    Map<String, dynamic> body,
+    String sig,
+  ) async {
+    try {
+      // 旧设备标识：生产从钥匙串读；测试用注入
+      final legacyDid = debugLegacyDidOverride != null
+          ? await debugLegacyDidOverride!.call()
+          : await Did.legacyDid().timeout(
+              const Duration(milliseconds: 1000),
+              onTimeout: () => null,
+            );
+      final legacyKey = debugLegacyKeyOverride != null
+          ? await debugLegacyKeyOverride!.call()
+          : (legacyDid == null || legacyDid.isEmpty
+              ? null
+              : "mclash.entitlement.v1.$legacyDid");
+      if (legacyKey == null || legacyKey.isEmpty) {
+        return false;
+      }
+      final currentKey = await _signKey();
+      if (currentKey == legacyKey) {
+        return false;
+      }
+      final legacySig = _signature(body, legacyKey);
+      if (sig.isEmpty || legacySig != sig) {
+        // 旧密钥也对不上 → 是真的被改过，交给调用方按"篡改"处理
+        return false;
+      }
+      // 采纳旧设备标识（生产环境；测试注入时只有旧密钥、没有 DID）
+      if (debugLegacyDidOverride == null &&
+          legacyDid != null &&
+          legacyDid.isNotEmpty) {
+        await Did.adopt(legacyDid);
+      }
+      _applyBody(body);
+      _tampered = false;
+      _tamperedLocal = false;
+      // 用**当前**密钥重签一份，避免下次启动再次判定签名不匹配
+      await _persist();
+      Log.i(
+        "MclashEntitlement: 租约是用旧设备标识签发的 → 已修复并重签"
+        "（设备标识曾被轮换，套餐无需重新校验）",
+      );
+      return true;
+    } catch (e) {
+      Log.w("MclashEntitlement: 尝试修复授权租约失败（忽略）$e");
+      return false;
     }
   }
 
@@ -209,6 +307,7 @@ abstract final class MclashEntitlement {
     _blockFatal = true;
     _blockReason = "";
     _tampered = false;
+    _tamperedLocal = false;
     try {
       // fail-closed：没有设备标识就无法判断租约真伪（也签不出来），一律视为被改动。
       final key = await _signKey();
@@ -233,16 +332,20 @@ abstract final class MclashEntitlement {
       final map = decoded.map((k, v) => MapEntry(k.toString(), v));
       final sig = (map.remove("sig") ?? "").toString();
       if (sig.isEmpty || sig != _signature(map, key)) {
+        // 先别急着判"被改动"：设备标识（DID）曾因存储迁移/重装被轮换过，
+        // 这种情况旧租约的签名当然对不上。若钥匙串里还留着旧 DID，
+        // 采纳它就能让旧租约继续有效（用户不用重新登录/续费）。
+        if (!_repairAttempted && await _tryRepairLeaseWithLegacyDid(map, sig)) {
+          _repairAttempted = true;
+          await load(force: true);
+          return;
+        }
         _tampered = true;
-        Log.w("MclashEntitlement: 授权租约签名不匹配（本地被改动？）→ 视为未校验");
+        _tamperedLocal = true;
+        Log.w("MclashEntitlement: 授权租约签名不匹配（设备标识轮换或本地数据被改动）→ 视为未校验");
         return;
       }
-      _verifiedAt = DateTime.tryParse(map["verifiedAt"]?.toString() ?? "");
-      _expireAt = DateTime.tryParse(map["expireAt"]?.toString() ?? "");
-      _lastSeenAt = DateTime.tryParse(map["lastSeenAt"]?.toString() ?? "");
-      _blocked = map["blocked"] == true;
-      _blockFatal = map["blockFatal"] != false;
-      _blockReason = (map["reason"] ?? "").toString();
+      _applyBody(map);
       Log.i(
         "MclashEntitlement: 已载入授权租约（校验于 ${_verifiedAt?.toIso8601String() ?? "无"}，"
         "到期 ${_expireAt?.toIso8601String() ?? "无"}，受限=$_blocked）",
@@ -420,7 +523,7 @@ abstract final class MclashEntitlement {
     final seen = _lastSeenAt;
     if (seen != null && at.isBefore(seen.subtract(clockSlack))) {
       Log.w("MclashEntitlement: 检测到系统时间回拨（now=$at lastSeen=$seen）→ 必须联网校验");
-      final ok = allowNetwork && await _verifyOnline();
+      final ok = allowNetwork && await _verifyOnlineBounded();
       if (!ok) {
         return MclashEntitlementDecision(
           false,
@@ -445,7 +548,7 @@ abstract final class MclashEntitlement {
         final needsRecheck =
             lastVerified == null || at.difference(lastVerified) >= _recheckGap;
         if (needsRecheck) {
-          final ok = await _verifyOnline();
+          final ok = await _verifyOnlineBounded();
           if (ok) {
             await load(force: true);
             at = now();
@@ -493,16 +596,18 @@ abstract final class MclashEntitlement {
     // 3) 本机没有任何可信校验记录 → 必须先联网校验一次
     final verified = _verifiedAt;
     if (verified == null) {
-      final ok = allowNetwork && await _verifyOnline();
+      final ok = allowNetwork && await _verifyOnlineBounded();
       if (!ok) {
         if (_tampered) {
           // 本地数据被改动 ≠ 用户必须立即重新登录：会话仍然有效时，
           // 只需联网复核一次就能自动续上租约，不强制要求重新登录。
+          // （多数场景其实是升级/重装导致设备标识轮换，旧租约签名自然对不上）
           final loggedIn = hasSession?.call() ?? false;
           if (loggedIn) {
             Log.w(
-              "MclashEntitlement: 本地租约数据被改动但当前已登录 → 放行"
-              "（待下次联网复核自动续租）",
+              "MclashEntitlement: 本地租约数据被改动"
+              "${_tamperedLocal ? "（签名不匹配，多为升级/重装轮换）" : ""}"
+              "但当前已登录 → 放行（待下次联网复核自动续租）",
             );
             return MclashEntitlementDecision.allow;
           }
@@ -541,7 +646,7 @@ abstract final class MclashEntitlement {
     }
 
     // 5) 租约陈旧 → 先尝试联网校验
-    final ok = allowNetwork && await _verifyOnline();
+    final ok = allowNetwork && await _verifyOnlineBounded();
     if (ok) {
       return _decideAfterVerify("租约过期后复核");
     }
@@ -618,6 +723,29 @@ abstract final class MclashEntitlement {
         ),
       );
 
+  /// 连接前联网校验的等待预算。
+  ///
+  /// 为什么要有上限：`check()` 是**点连接时同步等待**的（连接闸门）。接口域名
+  /// 抖动/超时的时候（面板会逐个域名重试），用户看到的是"点了连接半天没反应"。
+  /// 超过预算就按"这次没校验上"继续走既有口径（宽限期内放行/已登录放行），
+  /// 校验本身仍会在后台完成并刷新租约。
+  @visibleForTesting
+  static Duration verifyBudget = const Duration(seconds: 5);
+
+  static Future<bool> _verifyOnlineBounded() async {
+    try {
+      return await _verifyOnline().timeout(verifyBudget, onTimeout: () {
+        Log.w(
+          "MclashEntitlement: 联网校验超过 ${verifyBudget.inSeconds}s 未完成 → "
+          "先按未校验继续（不阻塞连接，后台仍会刷新租约）",
+        );
+        return false;
+      });
+    } catch (_) {
+      return false;
+    }
+  }
+
   static Future<bool> _verifyOnline() async {
     final fn = onlineVerifyOverride ?? onlineVerify;
     if (fn == null) {
@@ -678,12 +806,18 @@ abstract final class MclashEntitlement {
     debugDirOverride = null;
     debugKeyOverride = null;
     onlineVerifyOverride = null;
+    debugLegacyDidOverride = null;
+    debugLegacyKeyOverride = null;
+    _tamperedLocal = false;
+    _repairAttempted = false;
     purgeOverride = null;
     onlineVerify = null;
     purgeAction = null;
     hasSession = null;
     leaseTtl = const Duration(hours: 24);
     offlineGrace = const Duration(hours: 72);
+    verifyBudget = const Duration(seconds: 5);
+    _persistQueue = Future<void>.value();
   }
 
   @visibleForTesting

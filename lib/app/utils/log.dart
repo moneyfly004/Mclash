@@ -38,9 +38,15 @@ class FileLogOutput extends LogOutput {
 
       _raf = await file.open(mode: FileMode.write);
 
-      writeRaw(
-        "---- log opened ${DateTime.now().toIso8601String()} pid=$pid ----",
-      );
+      final now = DateTime.now();
+      final off = now.timeZoneOffset;
+      String two(int v) => v.toString().padLeft(2, '0');
+      final sign = off.isNegative ? '-' : '+';
+      final ts = "${now.year}-${two(now.month)}-${two(now.day)} "
+          "${two(now.hour)}:${two(now.minute)}:${two(now.second)}."
+          "${now.millisecond.toString().padLeft(3, '0')} "
+          "$sign${two(off.inHours.abs())}";
+      writeRaw("[$ts][$pid][INFO] ---- 日志文件已打开 ----");
       final pending = List<String>.from(_pending);
       _pending.clear();
       for (final line in pending) {
@@ -197,9 +203,17 @@ class Log {
     }
     await _fileLogOutput.init();
 
+    final now = DateTime.now();
+    final off = now.timeZoneOffset;
+    String two(int v) => v.toString().padLeft(2, '0');
+    final sign = off.isNegative ? '-' : '+';
+    final ts = "${now.year}-${two(now.month)}-${two(now.day)} "
+        "${two(now.hour)}:${two(now.minute)}:${two(now.second)}."
+        "${now.millisecond.toString().padLeft(3, '0')} "
+        "$sign${two(off.inHours.abs())}";
     _fileLogOutput.writeRaw(
-      "log level = ${level ?? Level.trace}"
-      "${level == null ? "（未显式设置，使用默认）" : ""}",
+      "[$ts][$pid][INFO] ---- 日志级别 = ${level ?? Level.trace}"
+      "${level == null ? "（未显式设置，使用默认）" : ""} ----",
     );
   }
 

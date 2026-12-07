@@ -125,6 +125,46 @@ void main() {
       expect(MclashAccountInfo(dashNoActive(), sub2).isActive, isFalse);
     });
 
+    test('状态大小写不敏感：ACTIVE/Active 不能被判成「套餐无效」', () {
+      for (final v in ['ACTIVE', 'Active', ' active ', 'Enabled', 'NORMAL']) {
+        final sub = realSubscription()
+          ..remove('is_active')
+          ..['status'] = v;
+        final i = MclashAccountInfo(null, sub);
+        expect(i.isActive, isTrue, reason: 'status=$v 应视为可用');
+        expect(i.isExplicitlyDisabled, isFalse, reason: 'status=$v 不能被判成停用');
+      }
+    });
+
+    test('未知状态不误判：既不拦连接也不显示「已禁用」', () {
+      final sub = realSubscription()
+        ..remove('is_active')
+        ..['status'] = 'weird-unknown';
+      final i = MclashAccountInfo(null, sub);
+      expect(i.isActive, isTrue, reason: '未知状态按可用处理（服务端订阅内容兜底）');
+      expect(i.isExplicitlyDisabled, isFalse);
+      expect(i.isExplicitlyExpired, isFalse);
+    });
+
+    test('明确停用/到期仍然认得出来（含中文取值）', () {
+      for (final v in ['disabled', 'DISABLED', 'suspended', 'banned', '停用']) {
+        final sub = realSubscription()
+          ..remove('is_active')
+          ..['status'] = v;
+        final i = MclashAccountInfo(null, sub);
+        expect(i.isExplicitlyDisabled, isTrue, reason: 'status=$v 是明确停用');
+        expect(i.isActive, isFalse, reason: 'status=$v 不可用');
+      }
+      for (final v in ['expired', 'EXPIRED', 'overdue', '已过期']) {
+        final sub = realSubscription()
+          ..remove('is_active')
+          ..['status'] = v;
+        final i = MclashAccountInfo(null, sub);
+        expect(i.isExplicitlyExpired, isTrue, reason: 'status=$v 是明确到期');
+        expect(i.isActive, isFalse);
+      }
+    });
+
     test('has_subscription=false 时也认得出来', () {
       final dash = realDashboard()..["has_subscription"] = false;
       expect(MclashAccountInfo(dash, realSubscription()).hasSubscription, isFalse);

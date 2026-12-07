@@ -551,21 +551,31 @@ class MclashAccountService extends ChangeNotifier {
     if (!acc.hasData) {
       return MclashBlockKind.none;
     }
-    final status = acc.status;
+    final status = acc.statusNormalized;
 
-    final subActive = acc.isActive;
+    // 只认**明确**的停用/到期（大小写/中文/服务端变体都归一化过）。
+    // 旧实现用 `status == "active"` 逐字比较：服务端返回 "Active"/"ACTIVE"
+    // 或任何没见过的取值时，正常套餐会被判成「套餐已被禁用」，用户看到的就是
+    // 「套餐显示无效、连不上」；未知状态现在交回给服务端订阅内容兜底。
     final expired = _sub?["is_expired"] == true ||
+        acc.isExplicitlyExpired ||
         status == "expired" ||
-        (!subActive && status.isEmpty);
+        status == "expire";
 
-    if (!subActive) {
+    if (acc.explicitIsActiveFlag == false) {
+      // 服务端明确置 is_active=false → 停用
       return MclashBlockKind.subscriptionDisabled;
     }
-    if (status == "disabled") {
+    if (acc.isExplicitlyDisabled || status == "disabled" || status == "inactive") {
       return MclashBlockKind.subscriptionDisabled;
     }
     if (expired) {
       return MclashBlockKind.expired;
+    }
+    if (!acc.isActive) {
+      // 走到这里说明状态不明确（既不是可用也不是明确停用）→ 不拦连接
+      Log.w("MclashAccountService: 订阅状态不明确（status=\"$status\"）→ 不拦连接，交由服务端订阅内容兜底");
+      return MclashBlockKind.none;
     }
 
     // ⚠️ 这里以前有一条 `limit > 0 && used >= limit → deviceFull`。**已删除**：

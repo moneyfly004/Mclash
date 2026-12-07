@@ -39,6 +39,9 @@ class PathUtils {
 
   static String _serviceWorkDirCache = "";
 
+  /// 安装目录不可写的告警只打一次（每次连接都会走到这里，重复刷 WARNING 没意义）。
+  static bool _installDirWarned = false;
+
   static Future<String> serviceWorkDir() async {
     if (_serviceWorkDirCache.isNotEmpty) {
       return _serviceWorkDirCache;
@@ -57,7 +60,10 @@ class PathUtils {
       if (assets.isEmpty) {
         Log.w("PathUtils: 无法确定安装资源目录，内核工作目录改用 $profile");
       } else {
-        Log.w("PathUtils: 安装目录不可写（$assets），内核工作目录改用 $profile");
+        if (!_installDirWarned) {
+          _installDirWarned = true;
+          Log.w("PathUtils: 安装目录不可写（$assets），内核工作目录改用 $profile");
+        }
       }
       _serviceWorkDirCache = profile;
       return profile;

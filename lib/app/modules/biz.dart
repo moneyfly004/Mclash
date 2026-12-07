@@ -65,9 +65,14 @@ class Biz {
         return;
       }
       if (await VPNService.getStarted()) {
-        return; 
+        return;
       }
-      await VPNService.restoreSystemProxy();
+      // VPNService.init() 的 stop() 已经做过一次启动清理（会 fork 多个 networksetup，
+      // 重复执行既慢又刷屏）→ 直接跳过；异常退出留下的残留它也已经收掉了。
+      if (VPNService.launchProxyCleanupDone) {
+        return;
+      }
+      await VPNService.restoreSystemProxy(reason: "启动清理");
     } catch (e) {
       Log.w("Biz: 启动清理系统代理失败（忽略）$e");
     }

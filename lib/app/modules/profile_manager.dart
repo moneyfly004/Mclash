@@ -292,20 +292,31 @@ class ProfileConfig {
   };
 
   void fromJson(Map<String, dynamic>? map) {
+    // 必须清空：旧实现直接 append，一旦 load() 在同一个进程里被调用多次
+    // （登录/退出/切换账号等都会触发），profiles 列表会成倍复制自己 ——
+    // 实测能涨到 **260 万条 / 1.9GB**，下次启动解析它直接把主线程卡死
+    // （用户看到的是"软件打开就卡住、点不动"）。
+    profiles.clear();
     if (map == null) {
       return;
     }
     _currentId = map['current_id'] ?? '';
     final p = map['profiles'];
     if (p is List) {
+      final seen = <String>{};
       for (var value in p) {
         ProfileSetting ps = ProfileSetting();
         try {
           ps.fromJson(value);
-          profiles.add(ps);
         } catch (err) {
           Log.w("ProfileConfig.fromJson exception ${err.toString()} ");
+          continue;
         }
+        // 按 id 去重：损坏文件里的重复条目只保留第一条
+        if (ps.id.isNotEmpty && !seen.add(ps.id)) {
+          continue;
+        }
+        profiles.add(ps);
       }
     }
   }
@@ -415,8 +426,23 @@ class ProfileManager {
   }
 
   static Future<void> save() async {
+    // 最后一道防线：任何路径把重复条目塞进来，都不允许写进磁盘
+    // （重复条目会让下次启动的 JSON 解析量暴涨，最终卡死启动）。
+    if (_config.profiles.length > 200) {
+      final seen = <String>{};
+      final before = _config.profiles.length;
+      _config.profiles = _config.profiles.where((p) => seen.add(p.id)).toList();
+      if (_config.profiles.length != before) {
+        Log.w(
+          "ProfileManager.save：写入前清理重复配置档 $before → ${_config.profiles.length}",
+        );
+      }
+    }
     await _fileSaver.saveAsJson(_config);
   }
+
+  /// profiles.json 超过这个大小就判定为损坏（正常只有几 KB）。
+  static const int _kMaxProfilesConfigBytes = 64 * 1024 * 1024;
 
   static Future<void> load() async {
     String filePath = await PathUtils.profilesConfigFilePath();
@@ -424,16 +450,44 @@ class ProfileManager {
     bool exists = await file.exists();
     if (exists) {
       try {
-        String content = await file.readAsString();
-        if (content.isNotEmpty) {
-          var config = jsonDecode(content);
-          _config.fromJson(config);
+        final size = await file.length();
+        if (size > _kMaxProfilesConfigBytes) {
+          // 曾经出现过 1.9GB 的 profiles.json：直接 jsonDecode 会把启动主线程
+          // 卡死（UI 出不来、点不动）。这里隔离坏文件，配置档列表随后会按
+          // profiles/ 目录里的 yaml 文件重建（每个文件带 `#url:` 注释）。
+          final corrupt = "$filePath.corrupt-${DateTime.now().millisecondsSinceEpoch}";
+          try {
+            await file.rename(corrupt);
+            Log.w(
+              "ProfileManager.load：profiles.json 异常膨胀（${size ~/ (1024 * 1024)}MB）→ "
+              "已隔离到 $corrupt，按配置文件目录重建",
+            );
+          } catch (e) {
+            Log.w("ProfileManager.load：隔离超大 profiles.json 失败 $e");
+          }
+        } else {
+          String content = await file.readAsString();
+          if (content.isNotEmpty) {
+            var config = jsonDecode(content);
+            _config.fromJson(config);
+          }
         }
       } catch (err, stacktrace) {
         Log.w("ProfileManager.load exception ${err.toString()} ");
       }
-    } else {
-      await save();
+    }
+
+    // 兜底：解析后仍有重复（历史坏文件/并发写）→ 去重并落盘，避免继续膨胀
+    if (_config.profiles.length > 200) {
+      final seen = <String>{};
+      final before = _config.profiles.length;
+      _config.profiles = _config.profiles.where((p) => seen.add(p.id)).toList();
+      if (_config.profiles.length != before) {
+        Log.w(
+          "ProfileManager.load：配置档列表含重复（$before 条）→ 去重后 ${_config.profiles.length} 条",
+        );
+        await save();
+      }
     }
 
     Map<String, String?> existProfiles = {};

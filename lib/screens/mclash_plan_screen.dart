@@ -193,8 +193,11 @@ class _MclashPlanScreenState extends LasyRenderingState<MclashPlanScreen> {
   }
 
   Widget _buildCurrentSub(Translations t, Map<String, dynamic> sub) {
-    final status = sub["status"]?.toString() ?? "";
-    final active = status == "active" && sub["is_expired"] != true;
+    // 与「我的」页/连接闸门同一口径：大小写、is_active、未知状态都按
+    // MclashAccountInfo 的归一化规则判定。旧实现 `status == "active"` 逐字比较，
+    // 服务端返回 "Active"/"ACTIVE" 时这里会显示成「禁用」——
+    // 用户看到的就是「套餐显示无效」。
+    final active = MclashAccountInfo(null, sub).isActive;
     final expire = sub["expire_time"]?.toString() ?? "";
     final remaining = (sub["remaining_days"] as num?)?.toInt() ?? 0;
     final used = (sub["upload"] as num?)?.toDouble() ?? 0;

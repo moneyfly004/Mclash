@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'package:crypto/crypto.dart';
 import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
@@ -253,6 +254,8 @@ void main() {
 
       expect(d.allowed, isTrue);
       expect(verifyCount, 1);
+      // 把后台那个"迟到"的校验放完，避免影响后续用例
+      await Future<void>.delayed(const Duration(milliseconds: 400));
     });
 
     test('超过 TTL 且联网失败，但在宽限期内：放行（不误伤付费用户）', () async {
@@ -267,6 +270,8 @@ void main() {
 
       expect(d.allowed, isTrue);
       expect(verifyCount, 1);
+      // 把后台那个"迟到"的校验放完，避免影响后续用例
+      await Future<void>.delayed(const Duration(milliseconds: 400));
     });
 
     test('超过宽限期且联网失败：拒绝', () async {
@@ -313,6 +318,8 @@ void main() {
 
       expect(d.allowed, isTrue);
       expect(verifyCount, 1);
+      // 把后台那个"迟到"的校验放完，避免影响后续用例
+      await Future<void>.delayed(const Duration(milliseconds: 400));
     });
   });
 
@@ -369,6 +376,8 @@ void main() {
 
       expect(d.allowed, isTrue);
       expect(verifyCount, 1);
+      // 把后台那个"迟到"的校验放完，避免影响后续用例
+      await Future<void>.delayed(const Duration(milliseconds: 400));
     });
 
     test('手工改本地租约（签名不符）→ 视为未校验', () async {
@@ -414,6 +423,117 @@ void main() {
 
       expect(d.allowed, isFalse);
       expect(d.state, MclashEntitlementState.tampered);
+    });
+  });
+
+  group('设备标识轮换（升级/重装后「套餐显示无效」的根因）', () {
+    /// 用指定密钥手工签一份租约（模拟"旧版本用旧设备标识签发"）。
+    Future<void> writeLeaseSignedWith(String key) async {
+      final body = <String, dynamic>{
+        "v": 1,
+        "verifiedAt": fixedNow.toIso8601String(),
+        "expireAt": DateTime(2026, 6, 1).toIso8601String(),
+        "lastSeenAt": fixedNow.toIso8601String(),
+        "blocked": false,
+        "blockFatal": true,
+        "reason": "",
+      };
+      final sig = Hmac(sha256, utf8.encode(key))
+          .convert(utf8.encode(jsonEncode(body)))
+          .toString();
+      await File(path.join(dir.path, MclashEntitlement.fileName))
+          .writeAsString(jsonEncode({...body, "sig": sig}));
+    }
+
+    test('钥匙串里留着旧设备标识 → 自动修复租约，套餐继续有效（不再误报无效）',
+        () async {
+      await writeLeaseSignedWith("mclash.entitlement.v1.legacy-did");
+      MclashEntitlement.debugLegacyDidOverride =
+          () async => "legacy-did";
+
+      final d = await MclashEntitlement.check(allowNetwork: false);
+
+      expect(d.allowed, isTrue, reason: '旧标识签的租约应被修复后继续可用');
+      expect(MclashEntitlement.tampered, isFalse);
+      // 模拟"重启 App"：重置内存态后重新加载 —— 文件里已是重签过的租约，
+      // 必须能正常解析（否则用户每次启动都会再看到一次"授权异常"）
+      MclashEntitlement.debugReset();
+      MclashEntitlement.debugDirOverride = () async => dir.path;
+      MclashEntitlement.debugKeyOverride = () async => "test-key";
+      MclashEntitlement.now = () => fixedNow;
+      await MclashEntitlement.load();
+      expect(MclashEntitlement.verifiedAt, isNotNull);
+      expect(MclashEntitlement.tampered, isFalse);
+    });
+
+    test('签名对不上且无法修复 + 已登录：联网复核失败也不拦连接（不误伤付费用户）',
+        () async {
+      await File(path.join(dir.path, MclashEntitlement.fileName))
+          .writeAsString(jsonEncode(<String, dynamic>{
+        "v": 1,
+        "verifiedAt": "2025-12-31T00:00:00.000",
+        "expireAt": "2030-01-01T00:00:00.000",
+        "lastSeenAt": "2025-12-31T00:00:00.000",
+        "blocked": false,
+        "reason": "",
+        "sig": "deadbeef",
+      }));
+      MclashEntitlement.hasSession = () => true;
+      verifyResult = false; // 联网复核失败（接口域名抖动）
+
+      final d = await MclashEntitlement.check(allowNetwork: true);
+
+      expect(d.allowed, isTrue,
+          reason: '已登录用户不应因为设备标识轮换而看到「授权状态异常/套餐无效」');
+      MclashEntitlement.hasSession = null;
+    });
+
+    test('签名对不上 + 未登录：仍然拒绝（防绕过口径不变）', () async {
+      await File(path.join(dir.path, MclashEntitlement.fileName))
+          .writeAsString(jsonEncode(<String, dynamic>{
+        "v": 1,
+        "verifiedAt": "2025-12-31T00:00:00.000",
+        "expireAt": "2030-01-01T00:00:00.000",
+        "lastSeenAt": "2025-12-31T00:00:00.000",
+        "blocked": false,
+        "reason": "",
+        "sig": "deadbeef",
+      }));
+      MclashEntitlement.hasSession = () => false;
+      verifyResult = false; // 联网复核也失败
+
+      final d = await MclashEntitlement.check(allowNetwork: true);
+
+      expect(d.allowed, isFalse);
+      expect(d.state, MclashEntitlementState.tampered);
+      MclashEntitlement.hasSession = null;
+    });
+  });
+
+  group('连接不被慢接口拖住（流畅度）', () {
+    test('联网校验超时 → 按"未校验"继续，最多等预算时间（宽限期内放行）', () async {
+      MclashEntitlement.verifyBudget = const Duration(milliseconds: 50);
+      MclashEntitlement.onlineVerifyOverride = () async {
+        verifyCount++;
+        await Future<void>.delayed(const Duration(milliseconds: 300)); // 模拟接口卡住
+        return false;
+      };
+      await MclashEntitlement.debugSetLease(
+        verifiedAt: fixedNow.subtract(const Duration(hours: 30)), // 超过 TTL
+        expireAt: DateTime(2026, 6, 1),
+        lastSeenAt: fixedNow,
+      );
+
+      final sw = Stopwatch()..start();
+      final d = await MclashEntitlement.check();
+      sw.stop();
+
+      expect(d.allowed, isTrue, reason: '宽限期内、接口卡住也应按未校验放行');
+      expect(sw.elapsedMilliseconds, lessThan(1200),
+          reason: '不能等满 2s 的接口超时（连接闸门会卡住）');
+      expect(verifyCount, 1);
+      // 把后台那个"迟到"的校验放完，避免影响后续用例
+      await Future<void>.delayed(const Duration(milliseconds: 400));
     });
   });
 

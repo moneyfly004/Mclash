@@ -13,6 +13,11 @@ class SecureStorageUtils {
     }
   }
 
+  /// 兜底：直接从钥匙串读旧键（见 [SecureStorage.readLegacyKeychain]）。
+  /// 只在"本地文件缺少关键数据（如设备标识）"时调用，平时不碰钥匙串。
+  static Future<String?> readLegacyKeychain(String key) =>
+      SecureStorage.readLegacyKeychain(key);
+
   static Future<void> write(String key, String? value) async {
     try {
       await SecureStorage.write(key, value);

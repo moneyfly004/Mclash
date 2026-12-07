@@ -8,6 +8,12 @@
 # The following line activates a set of recommended lints for Flutter apps,
 # packages, and plugins designed to encourage good coding practices.
 analyzer:
+  # 真机点击/性能测试用 integration_test 包（按需临时加 dev_dependency 后跑）：
+  # 默认不在 pubspec 里，避免影响各平台 release 构建；这里排除掉以免静态分析报
+  # 「import 的包不是依赖」。
+  exclude:
+    - integration_test/**
+    - test_driver/**
   errors:
     empty_catches: ignore
     unnecessary_overrides: ignore

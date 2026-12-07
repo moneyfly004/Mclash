@@ -135,3 +135,9 @@ packages/*/pubspec.lock
 
 # 插件包里的 Gradle 缓存（flutter pub get / analyze 会生成）
 packages/*/android/.gradle/
+
+# 本地验证用（不上传仓库、也不进安装包）
+integration_test/
+test_driver/
+test/_local/
+tool/verify_always_proxy_rules_e2e.dart

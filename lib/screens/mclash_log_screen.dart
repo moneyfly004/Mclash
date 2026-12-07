@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:libclash_vpn_service/libclash_vpn_service.dart';
 import 'package:mclash/app/utils/file_utils.dart';
 import 'package:mclash/app/utils/http_utils.dart';
+import 'package:mclash/app/utils/kernel_log_format.dart';
 import 'package:mclash/app/utils/path_utils.dart';
 import 'package:mclash/i18n/strings.g.dart';
 import 'package:mclash/mf/mclash_i18n.dart';
@@ -54,7 +55,9 @@ class _MclashLogScreenState extends State<MclashLogScreen> {
       final tail = exists
           ? await FileUtils.readAsStringReverse(logPath, 200 * 1024, false)
           : null;
-      return tail?.item1 ?? "";
+      final text = tail?.item1 ?? "";
+      // 只去掉连续重复行（偶尔同一行会被连写两遍），格式保持不变。
+      return KernelLogFormat.formatText(text);
     } catch (e) {
       return MclashI18n.t.logScreen.readAppFailed(e: e);
     }
@@ -86,7 +89,10 @@ class _MclashLogScreenState extends State<MclashLogScreen> {
       if (kernel.isNotEmpty) {
         parts.add(kernel);
       }
-      return parts.join("\n");
+      // 内核日志是 logrus 原生格式（time=... level=... msg=...），和 App 日志
+      // 混在一起既不好读也不规范；统一成 `[时间][内核][级别] 消息` 并去掉
+      // 连续重复行，用户复制日志给客服时也是干净的。
+      return KernelLogFormat.formatText(parts.join("\n"));
     } catch (e) {
       return MclashI18n.t.logScreen.readCoreFailed(e: e);
     }

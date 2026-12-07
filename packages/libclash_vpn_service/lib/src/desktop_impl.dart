@@ -1002,6 +1002,52 @@ class DesktopVpnServiceImpl extends VpnServicePlatform {
     }
   }
 
+  /// macOS：用 `netstat -rn` 里 auto-route 装出来的路由判断 TUN 是否真的接管了数据通路。
+  ///
+  /// 为什么需要它（真机事故）：内核 `log-level` 默认是 error，**不会打印**
+  /// "TUN started" 之类的 info 标记，原逻辑因此把**已经生效**的 TUN 误判成失败，
+  /// 又去兜底设置系统代理；用户看到的是"开了 TUN 反而没网"。
+  /// mihomo 的 TUN auto-route 会写 `0/1`、`128/1`（以及 1、2/7…）这类路由，
+  /// 且 Netif 是 utun*。这个证据和日志级别无关，最可靠。
+  static bool macTunAutoRouteProbe(String netstatOutput) {
+    const routeTargets = <String>{
+      "0/1",
+      "1",
+      "2/7",
+      "4/6",
+      "8/5",
+      "16/4",
+      "32/3",
+      "64/2",
+      "128/1",
+      "128.0/1",
+    };
+    for (final raw in netstatOutput.split("\n")) {
+      final parts = raw.trim().split(RegExp(r"\s+"));
+      if (parts.length < 4) {
+        continue;
+      }
+      if (!routeTargets.contains(parts[0])) {
+        continue;
+      }
+      // Destination Gateway Flags Netif [Expire]
+      if (parts[3].startsWith("utun")) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  Future<bool> _tunAutoRouteProbeMacos() async {
+    try {
+      final r = await Process.run("netstat", ["-rn", "-f", "inet"]);
+      return macTunAutoRouteProbe(r.stdout.toString());
+    } catch (e) {
+      desktopLog("[mclash] macOS TUN 路由探测失败（按未接管处理）: $e");
+      return false;
+    }
+  }
+
   /// 提权内核的日志不可见时，用 WMI 查网卡作为第二条独立证据。
   ///
   /// 用 `wscript.exe`（GUI 子系统）执行，不产生控制台窗口；结果写标记文件读回。
@@ -1067,13 +1113,23 @@ class DesktopVpnServiceImpl extends VpnServicePlatform {
     // 为 false。此时用「网卡真的建起来了吗」作为独立证据，避免把**正常工作**的
     // TUN 误判成失败并额外设上系统代理（真机实测：Mclash Meta Tunnel 明明 Up，
     // App 却回退系统代理）。
-    if (tunWanted &&
-        !established &&
-        kind == TunStartFailureKind.none &&
-        (_kernelViaTask || _uacKernelPid != null)) {
-      if (await _tunAdapterProbe()) {
+    if (tunWanted && !established && kind == TunStartFailureKind.none) {
+      var probed = false;
+      if (Platform.isMacOS) {
+        probed = await _tunAutoRouteProbeMacos();
+        if (probed) {
+          desktopLog(
+            "[mclash] 内核日志里没有 TUN 标记（日志级别限制），但 auto-route 已生效 → 判定 TUN 接管成功",
+          );
+        }
+      } else if (_kernelViaTask || _uacKernelPid != null) {
+        probed = await _tunAdapterProbe();
+        if (probed) {
+          desktopLog("[mclash] 提权内核日志不可见，但网卡已就绪 → 判定 TUN 接管成功");
+        }
+      }
+      if (probed) {
         established = true;
-        desktopLog("[mclash] 提权内核日志不可见，但网卡已就绪 → 判定 TUN 接管成功");
       }
     }
 
@@ -1569,8 +1625,20 @@ class DesktopVpnServiceImpl extends VpnServicePlatform {
       );
     }
     if (Platform.isMacOS) {
-      for (final svc in await _macNetworkServices()) {
-        if (await _macServiceProxyMatches(svc, option)) {
+      // 并发检查 + 分批早退：串行逐个 `networksetup -getwebproxy` 在本机
+      // （网络服务多、且别的代理软件频繁改设置时）一次要好几秒，而这是
+      // **连接看守的周期任务**，会把"点断开/点连接"的执行队列拖住。
+      final services = await _macNetworkServices();
+      const perBatch = 8;
+      for (var i = 0; i < services.length; i += perBatch) {
+        final batch = services.sublist(
+          i,
+          i + perBatch > services.length ? services.length : i + perBatch,
+        );
+        final results = await Future.wait(
+          batch.map((svc) => _macServiceProxyMatches(svc, option)),
+        );
+        if (results.contains(true)) {
           return true;
         }
       }
@@ -2240,13 +2308,27 @@ class DesktopVpnServiceImpl extends VpnServicePlatform {
       var anyOk = false;
       final failed = <String>[];
       final applied = <String>[];
-      for (final svc in await _macNetworkServices()) {
-        final ok = await _macSetOneService(svc, option, bypass);
-        if (ok) {
-          anyOk = true;
-          applied.add(svc);
-        } else {
-          failed.add(svc);
+      final services = await _macNetworkServices();
+      // ⚠️ 必须并发写：每个服务要跑 3~4 条 networksetup（写入 web/secureweb、
+      // bypass、再读回校验），本机网络服务多的时候串行要 **2 秒以上**，
+      // 用户点「连接」会明显感觉卡顿（"点了半天没反应"）。这里按批并发，
+      // 每批 8 个服务，既快又不会一瞬间 fork 出上百个进程。
+      const perBatch = 8;
+      for (var i = 0; i < services.length; i += perBatch) {
+        final batch = services.sublist(
+          i,
+          i + perBatch > services.length ? services.length : i + perBatch,
+        );
+        final results = await Future.wait(
+          batch.map((svc) => _macSetOneService(svc, option, bypass)),
+        );
+        for (var j = 0; j < batch.length; j++) {
+          if (results[j]) {
+            anyOk = true;
+            applied.add(batch[j]);
+          } else {
+            failed.add(batch[j]);
+          }
         }
       }
       // 记录归属：退出时只清这些服务、且只在值仍是我们的时才清。

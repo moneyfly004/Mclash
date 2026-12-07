@@ -75,6 +75,20 @@ class VPNService {
     }
   }
 
+  /// 启动时是否已经做过一次"清理残留系统代理"。
+  ///
+  /// 真机日志里启动阶段会连续打印 3 次「还原系统代理」：VPNService.init 的
+  /// stop()、state=disconnected 回调、Biz.restoreSystemProxyIfStale 各做一次。
+  /// 每次都要 fork 多个 networksetup，既拖慢启动也刷屏。这里只允许启动时清一次，
+  /// 其余调用方（Biz）自行跳过（用户手动点「关闭系统代理」不受影响）。
+  static bool _launchProxyCleanupDone = false;
+
+  /// 本次进程是否真正连上过（用于区分"启动时初始的 disconnected 事件"和真实断开）。
+  /// 启动阶段这个事件也会触发一次代理清理，和 init 的 stop() 重复 → 跳过。
+  static bool _connectedOnceThisLaunch = false;
+
+  static bool get launchProxyCleanupDone => _launchProxyCleanupDone;
+
   static Future<void> init() async {
     PackageInfo packageInfo = await PackageInfo.fromPlatform();
     if (PlatformUtils.isPC()) {
@@ -95,8 +109,12 @@ class VPNService {
       FlutterVpnServiceState state,
       Map<String, String> params,
     ) async {
+      if (state == FlutterVpnServiceState.connected) {
+        _connectedOnceThisLaunch = true;
+      }
       if (getSupportSystemProxy() &&
-          state == FlutterVpnServiceState.disconnected) {
+          state == FlutterVpnServiceState.disconnected &&
+          _connectedOnceThisLaunch) {
         try {
           await FlutterVpnService.cleanSystemProxy();
         } catch (err) {
@@ -124,6 +142,7 @@ class VPNService {
 
     if (PlatformUtils.isPC()) {
       await stop();
+      _launchProxyCleanupDone = true;
     }
   }
 
@@ -1003,7 +1022,7 @@ class VPNService {
     return "";
   }
 
-  static Future<void> restoreSystemProxy() async {
+  static Future<void> restoreSystemProxy({String reason = "退出清理"}) async {
     if (!getSupportSystemProxy()) {
       return;
     }
@@ -1011,7 +1030,7 @@ class VPNService {
       await FlutterVpnService.cleanSystemProxy();
       final skip = lastSystemProxyCleanSkip;
       if (skip.isEmpty) {
-        Log.i("VPNService: 已还原系统代理（退出清理）");
+        Log.i("VPNService: 已还原系统代理（$reason）");
       } else {
         Log.i("VPNService: 系统代理未改动 —— $skip");
       }
