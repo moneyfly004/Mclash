@@ -31,8 +31,8 @@ void main() {
     );
     expect(
       section,
-      contains(r"$_.Path -like '{app}\*'"),
-      reason: '只结束安装目录里的内核进程',
+      contains(r"Path -like '{app}\*'"),
+      reason: '只结束安装目录里的内核进程（Where-Object 简化语法，避免 Inno 把脚本块花括号当常量）',
     );
   });
 }
