@@ -1,3 +1,4 @@
+
 library;
 
 import 'dart:async';
@@ -42,21 +43,18 @@ class MclashAccountService extends ChangeNotifier {
   Map<String, dynamic>? _sub;
 
   bool _loading = false;
-  int _generation = 0;
-  int? _loadingSession;
-  Object? _refreshOperation;
 
-  @visibleForTesting
-  Future<Map<String, dynamic>?> Function()? debugDashboard;
-  @visibleForTesting
-  Future<Map<String, dynamic>?> Function()? debugSubscription;
+  /// 当前正在执行的账号刷新。
+  ///
+  /// 旧实现遇到 `_loading == true` 直接 `return`，调用方会把它误当成
+  /// 「这次刷新已经完成」：授权校验于是可能读到一个早前刷新留下的 `fresh=true`，
+  /// 根本没联网也报告校验成功。现在让并发调用共享同一个 Future，全部等待
+  /// 同一次真实刷新的结果。
+  Future<void>? _refreshInflight;
 
-  void _invalidateRefresh() {
-    _generation++;
-    _refreshOperation = null;
-    _loadingSession = null;
-    _loading = false;
-  }
+  /// dashboard 与 subscription 常常同时返回 401；共享退登 Future，避免重复
+  /// 请求 logout、重复清文件以及租约清除/写入交错。
+  Future<void>? _signOutInflight;
 
   bool _kicked = false;
 
@@ -136,7 +134,6 @@ class MclashAccountService extends ChangeNotifier {
     _payloadNotice = MclashSubscriptionNotice.unknown;
     _pendingLoginNotice = "";
   }
-
   bool get loading => _loading;
 
   bool _fresh = false;
@@ -153,8 +150,6 @@ class MclashAccountService extends ChangeNotifier {
   }
 
   Future<void> loadCache() async {
-    final generation = _generation;
-    final session = MclashApi.client.sessionGeneration;
     try {
       final f = await _cacheFile();
       if (!await f.exists()) {
@@ -162,10 +157,6 @@ class MclashAccountService extends ChangeNotifier {
       }
       final raw = await f.readAsString();
       if (raw.trim().isEmpty) {
-        return;
-      }
-      if (generation != _generation ||
-          session != MclashApi.client.sessionGeneration) {
         return;
       }
       final decoded = jsonDecode(raw);
@@ -184,9 +175,7 @@ class MclashAccountService extends ChangeNotifier {
       _cachedAt = at;
       _fresh = false;
       notifyListeners();
-      Log.i(
-        "MclashAccountService: 已回填账号缓存（${at?.toIso8601String() ?? '未知时间'}）",
-      );
+      Log.i("MclashAccountService: 已回填账号缓存（${at?.toIso8601String() ?? '未知时间'}）");
       // 老用户升级上来时本机还没有授权租约：用「最后一次成功联网校验的时间」播种，
       // 避免因为一时联系不上账号接口（或刚更新完）就把正常用户拦在门外。
       unawaited(
@@ -206,14 +195,8 @@ class MclashAccountService extends ChangeNotifier {
   }
 
   Future<void> _saveCache() async {
-    final generation = _generation;
-    final session = MclashApi.client.sessionGeneration;
     try {
       final f = await _cacheFile();
-      if (generation != _generation ||
-          session != MclashApi.client.sessionGeneration) {
-        return;
-      }
       await f.writeAsString(
         jsonEncode({
           'dashboard': _dash,
@@ -236,7 +219,6 @@ class MclashAccountService extends ChangeNotifier {
   /// 注意：这里**不能**调 MclashEntitlement.purge() —— 那会连带删掉本地订阅
   /// 与配置档，退出登录不该有这种破坏性。
   Future<void> clearLocalCache() async {
-    _invalidateRefresh();
     _dash = null;
     _sub = null;
     _cachedAt = null;
@@ -253,29 +235,54 @@ class MclashAccountService extends ChangeNotifier {
     notifyListeners();
   }
 
-  /// 会话被服务端判定无效（40100 = Token 无效或已过期）。
-  /// 命中后自动清理本地登录态，让界面回到登录页，避免卡在死锁里。
+  /// 会话被服务端判定无效（业务码 40100 或 HTTP 401）。
+  ///
+  /// 实测后端鉴权失败会返回 **HTTP 401 + 空响应体**，异常文本只有
+  /// 「请求失败（code 401）」。旧实现只匹配 40100 / Unauthorized 等字符串，
+  /// 因而永远识别不到这种最真实的过期响应。优先看结构化状态码，字符串匹配
+  /// 仅作为旧后端的兼容兜底。
   static bool isTokenInvalid(Object e) {
-    final s = e.toString();
+    if (e is MclashApiError && e.isUnauthorized) {
+      return true;
+    }
+    if (e is CBoardException && e.isUnauthorized) {
+      return true;
+    }
+    final s = e.toString().toLowerCase();
     return s.contains("40100") ||
-        s.contains("Token 无效") ||
-        s.contains("Token invalid") ||
-        s.contains("Unauthorized");
+        s.contains("token 无效") ||
+        s.contains("token invalid") ||
+        s.contains("unauthorized") ||
+        RegExp(r"(?:http|code)\s*[:：]?\s*401\b").hasMatch(s);
   }
 
-  Future<void> forceSignOutLocally(String reason) async {
-    Log.w("MclashAccountService: 本地强制退出登录（$reason）");
-    final logout = MclashApi.logout();
-    final session = MclashApi.client.sessionGeneration;
-    try {
-      await logout;
-    } catch (_) {}
-    // Logout itself may finish after another login has started.
-    if (MclashApi.isLoggedIn ||
-        MclashApi.client.sessionGeneration > session + 1) {
-      return;
+  Future<void> forceSignOutLocally(String reason) {
+    final running = _signOutInflight;
+    if (running != null) {
+      return running;
     }
+    final future = _forceSignOutLocally(reason);
+    _signOutInflight = future;
+    return future.whenComplete(() {
+      if (identical(_signOutInflight, future)) {
+        _signOutInflight = null;
+      }
+    });
+  }
+
+  Future<void> _forceSignOutLocally(String reason) async {
+    Log.w("MclashAccountService: 本地强制退出登录（$reason）");
+    if (MclashApi.isLoggedIn) {
+      try {
+        await MclashApi.logout();
+      } catch (_) {}
+    }
+    // 停止 5 分钟定时刷新，避免已经退登的账号服务继续持有旧数据。
+    stop();
     await clearLocalCache();
+    // 令牌失效与用户主动退出一样，都必须清掉按设备签发的授权租约；
+    // 否则旧账号的「已校验/已封禁」结论会套到下一次登录的账号上。
+    await MclashEntitlement.clearLease();
   }
 
   Timer? _timer;
@@ -295,7 +302,6 @@ class MclashAccountService extends ChangeNotifier {
   }
 
   void stop() {
-    _invalidateRefresh();
     _timer?.cancel();
     _timer = null;
     _started = false;
@@ -375,14 +381,12 @@ class MclashAccountService extends ChangeNotifier {
     if (text.isEmpty) {
       return false;
     }
-    final aboutAccount =
-        text.contains("账号") ||
+    final aboutAccount = text.contains("账号") ||
         text.contains("帐号") ||
         text.contains("账户") ||
         text.contains("用戶") ||
         text.contains("用户");
-    final banned =
-        text.contains("禁用") ||
+    final banned = text.contains("禁用") ||
         text.contains("封禁") ||
         text.contains("停用") ||
         text.contains("封号") ||
@@ -391,9 +395,8 @@ class MclashAccountService extends ChangeNotifier {
   }
 
   Future<void> _forceLogoutForBan() async {
-    final reason = blockText.isEmpty
-        ? MclashI18n.t.accountBlock.banFallback
-        : blockText;
+    final reason =
+        blockText.isEmpty ? MclashI18n.t.accountBlock.banFallback : blockText;
     if (_pendingLoginNotice.isEmpty) {
       _pendingLoginNotice = reason;
     }
@@ -411,43 +414,52 @@ class MclashAccountService extends ChangeNotifier {
     await clearLocalCache();
   }
 
-  Future<void> refresh() async {
+  Future<void> refresh() {
     if (!MclashApi.isLoggedIn) {
-      return;
+      return Future<void>.value();
     }
-    final session = MclashApi.client.sessionGeneration;
-    final generation = _generation;
-    if (_loading && _loadingSession == session) return;
-    final operation = Object();
-    _refreshOperation = operation;
-    _loadingSession = session;
-    bool current() =>
-        generation == _generation &&
-        session == MclashApi.client.sessionGeneration &&
-        identical(_refreshOperation, operation) &&
-        MclashApi.isLoggedIn;
+    final running = _refreshInflight;
+    if (running != null) {
+      return running;
+    }
+    final future = _refresh();
+    _refreshInflight = future;
+    return future.whenComplete(() {
+      if (identical(_refreshInflight, future)) {
+        _refreshInflight = null;
+      }
+    });
+  }
+
+  Future<void> _refresh() async {
     _loading = true;
     try {
       Map<String, dynamic>? dash;
       Map<String, dynamic>? sub;
       await Future.wait([
-        (debugDashboard ?? MclashApi.dashboard)()
-            .then((v) => dash = v)
-            .catchError((e) {
-              Log.w("account: dashboard failed $e");
-              if (isTokenInvalid(e) && current()) {
-                unawaited(forceSignOutLocally("dashboard: $e"));
-              }
-              return null;
-            }),
-        (debugSubscription ?? MclashApi.subscription)()
-            .then((v) => sub = v)
-            .catchError((e) {
-              Log.w("account: subscription failed $e");
-              return null;
-            }),
+        MclashApi.dashboard().then((v) => dash = v).catchError((e) async {
+          Log.w("account: dashboard failed $e");
+          if (isTokenInvalid(e)) {
+            // 必须等待本地会话、账号缓存和租约都清完，后面的成功分支才能
+            // 通过 isLoggedIn 检查阻止「退登后又把旧账号租约写回来」。
+            await forceSignOutLocally("dashboard: $e");
+          }
+          return null;
+        }),
+        MclashApi.subscription().then((v) => sub = v).catchError((e) async {
+          Log.w("account: subscription failed $e");
+          if (isTokenInvalid(e)) {
+            await forceSignOutLocally("subscription: $e");
+          }
+          return null;
+        }),
       ]);
-      if (!current()) return;
+      // 两个请求并发时，其中一个可能已确认 401 并完成本地退登。
+      // 此时另一个请求即使侥幸成功，也不能把旧账号数据/租约重新写回来。
+      if (!MclashApi.isLoggedIn) {
+        _fresh = false;
+        return;
+      }
       if (dash != null) {
         _dash = dash;
       }
@@ -471,16 +483,9 @@ class MclashAccountService extends ChangeNotifier {
         );
       }
     } finally {
-      final stillCurrent = current();
-      if (identical(_refreshOperation, operation)) {
-        _refreshOperation = null;
-        _loadingSession = null;
-        _loading = false;
-      }
-      if (stillCurrent) {
-        notifyListeners();
-        unawaited(disconnectIfBlocked());
-      }
+      _loading = false;
+      notifyListeners();
+      unawaited(disconnectIfBlocked());
     }
   }
 
@@ -549,8 +554,7 @@ class MclashAccountService extends ChangeNotifier {
     final status = acc.status;
 
     final subActive = acc.isActive;
-    final expired =
-        _sub?["is_expired"] == true ||
+    final expired = _sub?["is_expired"] == true ||
         status == "expired" ||
         (!subActive && status.isEmpty);
 
@@ -619,10 +623,7 @@ class MclashAccountService extends ChangeNotifier {
       case MclashBlockKind.deviceFull:
         final limit = info.deviceLimit ?? 0;
         final used = info.deviceUsed ?? 0;
-        return MclashI18n.t.accountBlock.textDeviceFull(
-          used: used,
-          limit: limit,
-        );
+        return MclashI18n.t.accountBlock.textDeviceFull(used: used, limit: limit);
       case MclashBlockKind.accountDisabled:
         return MclashI18n.t.accountBlock.textAccountDisabled;
       case MclashBlockKind.subscriptionDisabled:
