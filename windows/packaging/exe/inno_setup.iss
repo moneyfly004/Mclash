@@ -79,6 +79,11 @@ Name: "{autodesktop}\\{{DISPLAY_NAME}}"; Filename: "{app}\\{{EXECUTABLE_NAME}}";
 ; The [Files] section automatically handles deletion of installed files
 Type: filesandordirs; Name: "{app}\data"
 Type: filesandordirs; Name: "{app}\.sentry-native"
+; 安装器运行期在安装目录生成的提权脚本（不在 [Files] 里，卸载默认不会删）
+Type: files; Name: "{app}\create_kernel_task.ps1"
+Type: files; Name: "{app}\kernel_host.vbs"
+Type: files; Name: "{app}\kernel_host.ps1"
+Type: files; Name: "{app}\create_kernel_task.cmd"
 ; 运行期数据目录（App 的全部落点）：%APPDATA%\mclash\mclash
 ; （path_provider 用 CompanyName/ProductName，两个都是 mclash）
 ; User data is removed only by CurUninstallStepChanged after the user's choice.
@@ -114,12 +119,11 @@ var
   PreserveUserData: Boolean;
 
 function GetLocalAppDataPath(): string;
-var
-  AppNameNoSpace: string;
 begin
-  AppNameNoSpace := '{{DISPLAY_NAME}}';
-  StringChangeEx(AppNameNoSpace, ' ', '', True);
-  Result := ExpandConstant('{userappdata}\' + AppNameNoSpace);
+  { App 的 Windows 稳定数据目录（与 exe 元数据无关）。
+    历史目录 %APPDATA%\mclash\mclash（path_provider 用 Company/Product 拼出来）
+    在 CurUninstallStepChanged 里一并清理。 }
+  Result := ExpandConstant('{userappdata}\top.moneyfly.mclash');
 end;
 
 function InitializeUninstall(): Boolean;
@@ -271,7 +275,7 @@ var
 begin
   ResultCode := -1;
   AppDir := ExpandConstant('{app}');
-  DataDir := ExpandConstant('{userappdata}') + '\mclash\mclash';
+  DataDir := GetLocalAppDataPath();
   { 安全加固：启动脚本放进**安装目录**（Program Files，只有管理员可写），
     不再放 %APPDATA%。此前最高权限任务执行的是普通用户随时可替换的脚本，
     属于本地提权边界问题。移动后普通用户改不了任务实际执行的代码。 }
@@ -374,8 +378,9 @@ begin
       begin
         DelTree(LocalAppDataPath, True, True, True);
       end;
-      { App 实际的数据目录是 %APPDATA%\mclash\mclash（CompanyName/ProductName
-        都是 mclash），以及可能存在的 LocalAppData 同名目录 —— 都删一遍，
+      { 历史目录一并清理：
+        - %APPDATA%\mclash\mclash（旧 path_provider 按 Company/Product 拼的）
+        - %APPDATA%\Mclash / %LOCALAPPDATA%\mclash（更早的版本）
         否则「卸载干净」只能靠用户自己去翻目录。 }
       LocalAppDataPath := ExpandConstant('{userappdata}\mclash');
       if DirExists(LocalAppDataPath) then
@@ -383,6 +388,11 @@ begin
         DelTree(LocalAppDataPath, True, True, True);
       end;
       LocalAppDataPath := ExpandConstant('{localappdata}\mclash');
+      if DirExists(LocalAppDataPath) then
+      begin
+        DelTree(LocalAppDataPath, True, True, True);
+      end;
+      LocalAppDataPath := ExpandConstant('{userappdata}\Mclash');
       if DirExists(LocalAppDataPath) then
       begin
         DelTree(LocalAppDataPath, True, True, True);
