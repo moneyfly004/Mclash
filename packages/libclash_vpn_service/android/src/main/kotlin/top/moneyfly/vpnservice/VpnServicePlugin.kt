@@ -127,6 +127,7 @@ class VpnServicePlugin :
             }
 
             "start" -> MclashVpnService.start(requireContext(), call, result)
+            "restart" -> MclashVpnService.restart(requireContext(), call, result)
             "stop" -> MclashVpnService.stop(requireContext(), result)
 
             "state" -> result.success(MclashVpnService.stateName())

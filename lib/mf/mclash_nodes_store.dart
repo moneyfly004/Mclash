@@ -6,12 +6,14 @@ import 'dart:async';
 import 'package:flutter/foundation.dart';
 import 'package:mclash/app/local_services/vpn_service.dart';
 import 'package:mclash/app/modules/profile_manager.dart';
-import 'package:mclash/app/modules/setting_manager.dart';
+import 'package:mclash/app/clash/clash_config.dart';
+import 'package:mclash/app/modules/clash_setting_manager.dart';
 import 'package:mclash/app/utils/log.dart';
 import 'package:mclash/mf/mclash_account_service.dart';
 import 'package:mclash/mf/mclash_node.dart';
 import 'package:mclash/mf/mclash_i18n.dart';
 import 'package:mclash/mf/mclash_node_autopick.dart';
+import 'package:mclash/mf/mclash_mode_selection.dart';
 import 'package:mclash/mf/mclash_nodes_cache.dart';
 import 'package:mclash/mf/mclash_proxy_health.dart';
 import 'package:mclash/mf/mclash_speed_tester.dart';
@@ -166,7 +168,10 @@ class MclashNodesStore extends ChangeNotifier {
       unawaited(_onConnected(_connectEpoch));
       // TUN 模式必须做「节点是否真的能出网」的保命检查：
       // 节点失效时 TUN 会把整机流量带进黑洞，用户会以为电脑没网了。
-      if (SettingManager.getConfig().tunEnabled) {
+      // 注意：必须用 ClashSettingManager.tunEnabledByUser()（Android 恒 true），
+      // 不能用 SettingManager.tunEnabled（那是桌面端"TUN 开关"，Android 上恒 false）。
+      // 否则 Android 换模式/重启内核后选到坏节点时，健康看护不跑 → 全局模式整机没网。
+      if (ClashSettingManager.tunEnabledByUser()) {
         unawaited(_guardTunHealth(_connectEpoch));
       }
       return;
@@ -228,6 +233,10 @@ class MclashNodesStore extends ChangeNotifier {
       if (r.switched && r.node != null) {
         if (MclashNodeAutoPick.fixedNode().isEmpty) {
           await MclashNodeAutoPick.setFixedNode(r.node!);
+        }
+        if (ClashSettingManager.getConfigsMode() == ClashConfigsMode.global) {
+          // 全局模式：GLOBAL 选择器独立于主选择组，必须同步过去
+          await MclashModeSelection.ensureGlobalUsable();
         }
         _emitAutoPickNote(
           MclashI18n.t.nodeAuto.autoSwitchedToUsable(target: r.node!),

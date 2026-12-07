@@ -108,7 +108,13 @@ class AndroidVpnServicePlatform extends VpnServicePlatform {
   }
 
   @override
-  Future<VpnServiceWaitResult> start(Duration timeout) async {
+  Future<VpnServiceWaitResult> start(Duration timeout) =>
+      _startInternal("start", timeout);
+
+  Future<VpnServiceWaitResult> _startInternal(
+    String channelMethod,
+    Duration timeout,
+  ) async {
     final cfg = _config;
     if (cfg == null) {
       return VpnServiceWaitResult(
@@ -149,7 +155,7 @@ class AndroidVpnServicePlatform extends VpnServicePlatform {
         "core_path_patch_final": cfg.core_path_patch_final,
         "wake_lock": cfg.wake_lock,
       };
-      await _channel.invokeMethod<void>("start", args);
+      await _channel.invokeMethod<void>(channelMethod, args);
 
       final deadline = DateTime.now().add(
         timeout == Duration.zero ? const Duration(seconds: 10) : timeout,
@@ -204,10 +210,8 @@ class AndroidVpnServicePlatform extends VpnServicePlatform {
   }
 
   @override
-  Future<VpnServiceWaitResult> restart(Duration timeout) async {
-    await stop();
-    return start(timeout);
-  }
+  Future<VpnServiceWaitResult> restart(Duration timeout) =>
+      _startInternal("restart", timeout);
 
   @override
   Future<void> stop() async {

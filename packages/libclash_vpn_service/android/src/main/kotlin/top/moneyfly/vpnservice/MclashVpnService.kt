@@ -31,6 +31,9 @@ class MclashVpnService : VpnService() {
         const val ACTION_START = "top.moneyfly.mclash.vpn.START"
         const val ACTION_STOP = "top.moneyfly.mclash.vpn.STOP"
 
+        /** 原子重载：同一个 Service 实例里 stopBox + startBox，不 stopSelf。 */
+        const val ACTION_RESTART = "top.moneyfly.mclash.vpn.RESTART"
+
         const val ACTION_START_RESULT = "top.moneyfly.mclash.vpn.START_RESULT"
         const val ACTION_STOPED = "top.moneyfly.mclash.vpn.STOPPED"
 
@@ -296,6 +299,40 @@ class MclashVpnService : VpnService() {
             }
         }
 
+        fun restart(ctx: Context, call: MethodCall, result: MethodChannel.Result) {
+            appContext = ctx.applicationContext
+            lastStartError = null
+            setState("connecting")
+            val args = HashMap<String, Any>()
+            call.arguments<Map<String, Any>>()?.forEach { (k, v) -> args[k] = v as Any }
+            val intent = Intent(ctx, MclashVpnService::class.java)
+            intent.action = ACTION_RESTART
+            val inlineYaml = args["config_yaml"] as? String ?: ""
+            var configPath = args["config_path"] as? String ?: ""
+            val inlineBytes = inlineYaml.toByteArray(Charsets.UTF_8).size
+            if (configPath.isEmpty() && inlineBytes > MAX_INLINE_CONFIG_BYTES) {
+                configPath = spillConfigToFile(ctx, inlineYaml)
+            }
+            if (configPath.isNotEmpty()) {
+                intent.putExtra(EXTRA_CONFIG_PATH, configPath)
+            }
+            if (inlineBytes <= MAX_INLINE_CONFIG_BYTES) {
+                intent.putExtra(EXTRA_CONFIG, inlineYaml)
+            }
+            intent.putExtra(EXTRA_HOME, args["home_dir"] as? String ?: "")
+            intent.putExtra(EXTRA_NEED_TUN, args["need_tun"] as? Boolean ?: true)
+            intent.putExtra(EXTRA_IPV6, args["ipv6"] as? Boolean ?: false)
+            intent.putExtra(EXTRA_WAKE_LOCK, args["wake_lock"] as? Boolean ?: false)
+            intent.putExtra("secret", args["secret"] as? String ?: "")
+            intent.putExtra("mixed_port", (args["mixed_port"] as? Number)?.toInt() ?: 0)
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                ctx.startForegroundService(intent)
+            } else {
+                ctx.startService(intent)
+            }
+            result.success(null)
+        }
+
         fun stop(ctx: Context, result: MethodChannel.Result) {
             val intent = Intent(ctx, MclashVpnService::class.java)
             intent.action = ACTION_STOP
@@ -310,14 +347,6 @@ class MclashVpnService : VpnService() {
 
     
     private var tunFd: Int = 0
-
-    /// TUN 的 ParcelFileDescriptor。
-    ///
-    /// 真机/模拟器实测 bug：旧实现 `detachFd()` 只拿 fd 号，stopBox() 里把 tunFd
-    /// 置 0 却没有 close —— VPN 的 TUN 接口因此一直存在（内核已停、系统仍把全部
-    /// 流量路由进死 TUN），表现就是「断开后整机没网，只能强杀 App 才恢复」。
-    /// 这里保留 PFD，停止时显式 close，让 Android 撤掉 VPN 网络与 tun0。
-    private var tunPfd: ParcelFileDescriptor? = null
 
     
     private val coreExecutor = Executors.newSingleThreadExecutor()
@@ -342,6 +371,41 @@ class MclashVpnService : VpnService() {
 
         val configYaml = intent?.getStringExtra(EXTRA_CONFIG)
         val configPath = intent?.getStringExtra(EXTRA_CONFIG_PATH)
+
+        if (action == ACTION_RESTART) {
+            // 真机事故：Android 的 cmfa 内核禁用 PATCH /configs，切规则↔全局只能
+            // 重启内核。旧实现走「stop（ACTION_STOP → stopSelf）+ 立刻 start」，
+            // 服务销毁与新建竞态 → 重启后 tun 还在但内核没接管，整机断网。
+            // 这里改成在**同一个** Service 实例的 coreExecutor 里原子执行
+            // stopBox + startBox，不 stopSelf，避免竞态。
+            if (configYaml.isNullOrEmpty() && configPath.isNullOrEmpty()) {
+                coreExecutor.execute {
+                    stopBox()
+                    stopForegroundCompat()
+                    stopSelf()
+                }
+                return START_NOT_STICKY
+            }
+            startForegroundCompat()
+            val homeDir = intent.getStringExtra(EXTRA_HOME) ?: filesDir.absolutePath
+            val needTun = intent.getBooleanExtra(EXTRA_NEED_TUN, true)
+            val ipv6 = intent.getBooleanExtra(EXTRA_IPV6, false)
+            val wakeLockEnabled = intent.getBooleanExtra(EXTRA_WAKE_LOCK, false)
+            coreExecutor.execute {
+                try {
+                    stopBox()
+                    startBox(configYaml, configPath, homeDir, needTun, ipv6, wakeLockEnabled)
+                } catch (e: Exception) {
+                    Log.e(TAG, "restartBox failed", e)
+                    lastStartError = "内核重启失败：${e.message}"
+                    running = false
+                    setState("disconnected")
+                    stopForegroundCompat()
+                    stopSelf()
+                }
+            }
+            return START_STICKY
+        }
 
         if (action == ACTION_START &&
                 configYaml.isNullOrEmpty() &&
@@ -406,8 +470,8 @@ class MclashVpnService : VpnService() {
                 Log.w(TAG, "stop previous kernel: ${e.message}")
             }
         }
-        if (tunPfd != null && !Mihomelib.running()) {
-            closeTunPfd()
+        if (tunFd > 0 && !Mihomelib.running()) {
+            tunFd = 0
         }
 
         lastStartError = null
@@ -455,13 +519,12 @@ class MclashVpnService : VpnService() {
         var fd = 0
         if (needTun) {
             try {
-                tunPfd = establishTun(ipv6)
+                fd = establishTun(ipv6)
             } catch (e: Exception) {
                 lastStartError = "建立 TUN 失败：${e.message}"
                 setState("disconnected")
                 return
             }
-            fd = tunPfd?.fd ?: 0
             if (fd <= 0) {
                 lastStartError =
                         "建立 TUN 失败：未获得 VPN 授权或已被其它 VPN 占用。\n" +
@@ -491,7 +554,7 @@ class MclashVpnService : VpnService() {
     }
 
     
-    private fun establishTun(ipv6: Boolean): ParcelFileDescriptor? {
+    private fun establishTun(ipv6: Boolean): Int {
         val builder =
                 Builder()
                         .setSession("Mclash")
@@ -514,7 +577,8 @@ class MclashVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
-        return builder.establish()
+        val pfd: ParcelFileDescriptor = builder.establish() ?: return 0
+        return pfd.detachFd()
     }
 
     @Synchronized
@@ -528,23 +592,9 @@ class MclashVpnService : VpnService() {
             Log.w(TAG, "stop kernel: ${e.message}")
         }
         running = false
-        // 必须 close：否则 tun0/VPN 网络会残留，断开后系统仍把流量路由进死 TUN。
-        closeTunPfd()
+        tunFd = 0
         setWakeLock(false)
         setState("disconnected")
-    }
-
-    private fun closeTunPfd() {
-        tunFd = 0
-        val pfd = tunPfd
-        tunPfd = null
-        if (pfd != null) {
-            try {
-                pfd.close()
-            } catch (e: Exception) {
-                Log.w(TAG, "close tun fd: ${e.message}")
-            }
-        }
     }
 
     override fun onRevoke() {
@@ -557,8 +607,6 @@ class MclashVpnService : VpnService() {
         super.onDestroy()
         if (running) {
             coreExecutor.execute { stopBox() }
-        } else {
-            closeTunPfd()
         }
         setWakeLock(false)
     }
