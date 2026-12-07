@@ -148,6 +148,53 @@ void main() {
       expect(purgeCount, 0);
     });
 
+    test('联网校验成功但租约文件落盘滞后（慢盘/CI）→ 以内存为准，仍拒绝超限设备',
+        () async {
+      // CI 回归：真实校验成功后账号层会把新租约写进内存再落盘；如果判定时
+      // 无条件回读文件，慢盘上可能读到旧租约 → 把"已确认超限"的设备误放行。
+      await MclashEntitlement.debugSetLease(
+        verifiedAt: fixedNow.subtract(const Duration(hours: 2)),
+        expireAt: DateTime(2026, 6, 1),
+        lastSeenAt: fixedNow,
+        blocked: true,
+        blockFatal: false,
+        reason: "❌ 原因: 设备数量超限",
+      );
+      MclashEntitlement.onlineVerifyOverride = () async {
+        verifyCount++;
+        await MclashEntitlement.debugSetLease(
+          verifiedAt: fixedNow,
+          expireAt: DateTime(2026, 6, 1),
+          lastSeenAt: fixedNow,
+          blocked: true,
+          blockFatal: false,
+          reason: "❌ 原因: 设备数量超限",
+        );
+        // 模拟"落盘滞后"：内存已更新，但文件里还是旧租约
+        final oldBody = <String, dynamic>{
+          "v": 1,
+          "verifiedAt": fixedNow.subtract(const Duration(hours: 2)).toIso8601String(),
+          "expireAt": DateTime(2026, 6, 1).toIso8601String(),
+          "lastSeenAt": fixedNow.toIso8601String(),
+          "blocked": true,
+          "blockFatal": false,
+          "reason": "❌ 原因: 设备数量超限",
+        };
+        final sig = Hmac(sha256, utf8.encode("test-key"))
+            .convert(utf8.encode(jsonEncode(oldBody)))
+            .toString();
+        await File(path.join(dir.path, MclashEntitlement.fileName))
+            .writeAsString(jsonEncode({...oldBody, "sig": sig}));
+        return true;
+      };
+
+      final d = await MclashEntitlement.check();
+
+      expect(d.allowed, isFalse,
+          reason: '以本次校验结果为准：服务端确认超限就不能放行');
+      expect(d.state, MclashEntitlementState.blocked);
+    });
+
     test('设备超限（非致命）：记录陈旧且复核不上 → 放行（不得长期拒绝合法设备）',
         () async {
       // 回归：上限 5 台时的第 5 台完全合法。旧版本把它误判成超限并写进租约，

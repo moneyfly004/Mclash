@@ -532,7 +532,12 @@ abstract final class MclashEntitlement {
           MclashI18n.t.entitlementMsg.tamperedClock,
         );
       }
-      await load(force: true);
+      // 校验成功后账号层已在内存里更新租约（record()/debugSetLease）。
+      // 不要无条件 load(force:true)：文件读写在 CI/慢盘上可能滞后，
+      // 会读到旧租约导致偶发"校验成功了却仍按旧状态判定"。
+      if (_verifiedAt == null) {
+        await load(force: true);
+      }
       at = now();
     }
 
@@ -550,7 +555,10 @@ abstract final class MclashEntitlement {
         if (needsRecheck) {
           final ok = await _verifyOnlineBounded();
           if (ok) {
-            await load(force: true);
+            // 同上：优先信内存（本次校验刚写入），只有内存仍无记录才回读文件。
+            if (_verifiedAt == null) {
+              await load(force: true);
+            }
             at = now();
             if (!_blocked) {
               final exp = _expireAt;
@@ -678,7 +686,11 @@ abstract final class MclashEntitlement {
   }
 
   static Future<MclashEntitlementDecision> _decideAfterVerify(String why) async {
-    await load(force: true);
+    // 校验成功时账号层已把最新租约写进内存；只有内存没有校验记录（例如
+    // 校验实现只写文件）才回读，避免 CI/慢盘上读到尚未落盘的旧租约。
+    if (_verifiedAt == null) {
+      await load(force: true);
+    }
     final at = now();
     if (_blocked) {
       if (_blockFatal) {
