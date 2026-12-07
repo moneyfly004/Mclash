@@ -150,32 +150,22 @@ Future<String> getApplicationSupportDir() async {
   if (cached != null && cached.isNotEmpty) {
     return cached;
   }
-  // Windows 专用：固定数据目录，绝不跟着 exe 的 Company/Product 版本信息走。
-  //
-  // 真机事故：path_provider 在 Windows 上按 exe 的 VersionInfo 拼
-  // `%APPDATA%\<Company>\<Product>`，我们打包元数据是 Company=mclash /
-  // Product=mclash → 实际目录变成 `%APPDATA%\mclash\mclash`，而旧版本用的是
-  // `%APPDATA%\top.moneyfly.mclash`。用户「重装/升级之后」就会出现两套数据：
-  // 新目录里 session.secure 是空壳或旧 token、account_cache 缺失 → 界面报
-  // 「账号信息读取失败：登录可能已过期或网络不通」，怎么重试都恢复不了。
-  // 这里改成与打包元数据无关的稳定目录，并把新旧目录里较新的文件合并进来。
-  if (Platform.isWindows) {
-    final stable = _windowsStableSupportDir();
-    if (stable != null) {
-      try {
-        await _ensureWindowsDataDir(stable);
-      } catch (_) {}
-      _appSupportDirCache = stable;
-      return stable;
-    }
-  }
   try {
     final d = await getApplicationSupportDirectory();
     if (!await d.exists()) {
       await d.create(recursive: true);
     }
-    _appSupportDirCache = d.path;
-    return d.path;
+    // Windows 数据目录归一化（见 [_normalizeWindowsSupportDir]）：
+    // 只纠正 path_provider 按 exe 元数据拼出来的 `%APPDATA%\mclash\mclash`
+    // 这类路径；测试里 mock 的临时目录不受影响。
+    var resolved = d.path;
+    if (Platform.isWindows) {
+      try {
+        resolved = await _normalizeWindowsSupportDir(resolved) ?? resolved;
+      } catch (_) {}
+    }
+    _appSupportDirCache = resolved;
+    return resolved;
   } catch (_) {
     // 先尝试持久化目录（桌面端：APPDATA / Application Support / HOME）。
     try {
@@ -204,13 +194,33 @@ Future<String> getApplicationSupportDir() async {
   }
 }
 
-/// Windows 上固定使用的数据目录（与 exe 元数据/版本无关）。
-String? _windowsStableSupportDir() {
+/// Windows 数据目录归一化：`%APPDATA%\mclash\mclash` 这类由 exe 元数据拼出的
+/// 路径统一改成 `%APPDATA%\top.moneyfly.mclash`，并把历史目录里较新的文件
+/// 合并进来。测试 mock 出来的临时路径不属于上述模式 → 保持原样返回 null。
+///
+/// 背景（真机事故）：path_provider 在 Windows 上按 exe 的 Company/Product 拼目录，
+/// 我们打包元数据是 Company=mclash / Product=mclash → 目录变成
+/// `%APPDATA%\mclash\mclash`，而旧版本用 `%APPDATA%\top.moneyfly.mclash`。
+/// 用户重装/升级后数据分裂成两套（旧 session / 无缓存）→ 界面报
+/// 「账号信息读取失败：登录可能已过期或网络不通」。
+Future<String?> _normalizeWindowsSupportDir(String current) async {
+  if (!Platform.isWindows) {
+    return null;
+  }
   final appData = Platform.environment['APPDATA'];
   if (appData == null || appData.isEmpty) {
     return null;
   }
-  return p.join(appData, 'top.moneyfly.mclash');
+  final stable = p.join(appData, 'top.moneyfly.mclash');
+  final cur = p.normalize(current).toLowerCase();
+  final ad = p.normalize(appData).toLowerCase();
+  final nested1 = p.normalize(p.join(ad, 'mclash', 'mclash')).toLowerCase();
+  final nested2 = p.normalize(p.join(ad, 'mclash')).toLowerCase();
+  if (cur != nested1 && cur != nested2 && cur != stable.toLowerCase()) {
+    return null;
+  }
+  await _ensureWindowsDataDir(stable);
+  return stable;
 }
 
 /// 创建 Windows 数据目录，并把历史目录里**更新**的数据合并进来。
