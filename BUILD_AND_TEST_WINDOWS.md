@@ -1,5 +1,35 @@
 # Windows 构建和测试指南
 
+## 目标系统要求（用户侧）
+
+**Windows 10 1809（build 17763）或更高，64 位。** Windows 7 / 8 / 8.1 跑不了。
+
+原因不在业务代码，而在**引擎的硬依赖**：本项目的 Flutter 版本（3.44.x）产出的
+`flutter_windows.dll` 静态导入 `WS2_32.dll` 的 `GetHostNameW`，而该 API 只在
+Windows 8 及以上存在。旧系统上双击 `mclash.exe` 会在**加载引擎阶段**就失败，
+弹窗是：
+
+```
+mclash.exe - 无法找到入口
+无法定位程序输入点 GetHostNameW 于动态链接库 WS2_32.dll 上。
+```
+
+这不是安装包损坏、也不是电脑中毒；`pubspec.yaml` 里 `sdk >= 3.12.2` /
+`flutter >= 3.44.0` 也决定了它需要新版工具链。
+
+因为进程根本起不来，App 内那段 `VersionHelper`（`majorVersion < 10`）的
+「系统版本太低」提示**没有机会执行**，所以门槛必须放在发布物这一层：
+
+- `windows/packaging/exe/inno_setup.iss`：`[Setup] MinVersion=10.0` 挡掉
+  Win7/8/8.1；`[Code] InitializeSetup` 再挡 Win10 1809 以下（build < 17763），
+  并给中英双语提示说明真正原因（回归测试：`test/windows_installer_min_os_test.dart`）。
+- 便携版 zip：CI 会在压缩包里写一份 `SYSTEM-REQUIREMENTS.txt`（UTF-8 带 BOM）。
+
+> 若确实要支持 Windows 7：只能把 Flutter 降到仍支持 Win7 的版本
+> （社区经验是 3.24 起已不支持，需要打补丁的引擎，见 RustDesk 的做法），
+> 同时 `pubspec.yaml` 的 Dart/Flutter 约束、依赖版本都要跟着降 —— 是一次
+> 版本迁移，不建议为了少数老机器做。
+
 ## 前提条件
 
 确保你的 Windows 虚拟机已安装：

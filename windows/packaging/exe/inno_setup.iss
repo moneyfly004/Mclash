@@ -27,6 +27,18 @@ SetupIconFile={{SETUP_ICON_FILE}}
 Compression=lzma
 SolidCompression=yes
 WizardStyle=modern
+; ── 系统版本门槛（0.0.6 真机报障：Windows 7 上双击 mclash.exe 直接弹
+;    「无法定位程序输入点 GetHostNameW 于动态链接库 WS2_32.dll 上」）──
+;
+; 根因：本安装包里的 Flutter 引擎（flutter_windows.dll）**静态导入**
+; WS2_32!GetHostNameW，而该 API 只在 Windows 8 及以上存在。Windows 7 上
+; 进程在加载引擎的阶段就失败，App 内那个「系统版本太低」的友好提示根本
+; 没机会执行（那段 Dart 代码要等引擎起来才跑）。所以门槛只能放在安装器：
+; 让用户在这里就看到人话，而不是装完之后双击弹一个系统级的入口点错误。
+;
+; MinVersion 先挡 Windows 7/8/8.1；Win10 早期版本（< 1809）由 InitializeSetup
+; 再挡一次（与 App 内 VersionHelper 的 17763 门槛一致）。
+MinVersion=10.0
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"
@@ -124,6 +136,36 @@ begin
     历史目录 %APPDATA%\mclash\mclash（path_provider 用 Company/Product 拼出来）
     在 CurUninstallStepChanged 里一并清理。 }
   Result := ExpandConstant('{userappdata}\top.moneyfly.mclash');
+end;
+
+function InitializeSetup(): Boolean;
+{ 系统版本门槛的第二道（第一道是 Setup 段的 MinVersion=10.0）。
+
+  为什么还要这一道：Windows 10 的早期版本（1507~1809 之前）虽然也有
+  GetHostNameW，但 Flutter 3.44 桌面端只保证 Windows 10 1809（build 17763）
+  及以上可用 —— 与 App 内 VersionHelper（isWindows10RS5OrGreater）同一个门槛。
+  超低版本直接拦在安装前，并给中文 + 英文的双语人话提示。 }
+var
+  V: TWindowsVersion;
+  Msg: String;
+begin
+  GetWindowsVersionEx(V);
+  if (V.Major < 10) or ((V.Major = 10) and (V.Build < 17763)) then
+  begin
+    Msg := '{{DISPLAY_NAME}} 需要 Windows 10（1809 / build 17763）或更高版本，当前系统为 '
+      + IntToStr(V.Major) + '.' + IntToStr(V.Minor) + ' (build ' + IntToStr(V.Build) + ')。'
+      + #13#10#13#10
+      + '原因：本程序内置的 Flutter 引擎依赖 Windows 8 及以上才有的系统接口（GetHostNameW），'
+      + #13#10
+      + '在更旧的系统上会直接报「无法定位程序输入点」。请升级系统，或在其他 Windows 10 设备上使用。'
+      + #13#10#13#10
+      + '{{DISPLAY_NAME}} requires Windows 10 (1809 / build 17763) or later. '
+      + 'The bundled Flutter engine needs APIs that do not exist on older Windows.';
+    MsgBox(Msg, mbCriticalError, MB_OK);
+    Result := False;
+    Exit;
+  end;
+  Result := True;
 end;
 
 function InitializeUninstall(): Boolean;

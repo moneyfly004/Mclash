@@ -244,6 +244,40 @@ jobs:
           V="${V#v}"
           RELEASE_DIR="build/windows/x64/runner/Release"
           mkdir -p dist
+          # 便携版没有安装器去拦旧系统：[Setup] MinVersion 只在 exe 安装包里生效，
+          # 直接解压 zip 的用户仍会在 Windows 7 上双击 mclash.exe 撞上
+          # 「无法定位程序输入点 GetHostNameW」。所以往压缩包里放一份系统要求说明。
+          # 用 python 写而不是 heredoc：文件名保持 ASCII、内容写成 UTF-8 **带 BOM**，
+          # 老版记事本才不会把中文显示成乱码。
+          python3 - "$RELEASE_DIR" <<'PYEOF'
+          import pathlib, sys
+
+          target = pathlib.Path(sys.argv[1]) / "SYSTEM-REQUIREMENTS.txt"
+          body = """Mclash 系统要求 / System requirements
+          =====================================
+
+          Windows 10 (1809 / build 17763) 或更高版本，64 位。
+          Windows 10 version 1809 (build 17763) or later, 64-bit.
+
+          为什么 / Why
+          ------------
+          本程序内置的 Flutter 引擎依赖 Windows 8 及以上才有的系统接口
+          (WS2_32!GetHostNameW)。在 Windows 7 上双击 mclash.exe 会直接弹出
+          「无法定位程序输入点 GetHostNameW 于动态链接库 WS2_32.dll 上」。
+
+          这不是安装包损坏、也不是电脑中毒，而是系统版本过低：程序在加载引擎
+          阶段就失败了，App 自己的「系统版本太低」提示根本没机会显示。
+          解决办法：把系统升级到 Windows 10 1809 以上，或换一台 Windows 10/11
+          设备使用。
+
+          The bundled Flutter engine imports WS2_32!GetHostNameW, which only exists on
+          Windows 8 and later. On Windows 7 the process fails at load time with
+          "entry point GetHostNameW could not be located in WS2_32.dll". Upgrade to
+          Windows 10 1809 or later, or use another Windows 10/11 device.
+          """
+          target.write_text(body, encoding="utf-8-sig")
+          print("wrote", target)
+          PYEOF
           WIN_RELEASE_DIR=$(cygpath -w "$(pwd)/$RELEASE_DIR")
           WIN_DIST=$(cygpath -w "$(pwd)/dist")
           powershell -Command "Compress-Archive -Path '$WIN_RELEASE_DIR\*' -DestinationPath '$WIN_DIST\Mclash-windows-x64-portable-$V.zip' -Force"
