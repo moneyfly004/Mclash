@@ -105,6 +105,73 @@ void main() {
       expect(KernelConfigSanitizer.rejectReason(intName), isNull);
     });
 
+    test('vless 的 encryption：只接受 省略/none/mlkem768x25519plus.*，其余必剔', () {
+      Map<String, dynamic> vless(Object? encryption) => <String, dynamic>{
+            'name': '美国 01',
+            'type': 'vless',
+            'server': '1.1.1.1',
+            'port': 443,
+            'uuid': 'd4dac2d6-b648-46a1-b6d8-bf45d6377268',
+            if (encryption != null) 'encryption': encryption,
+          };
+
+      // 合法：省略 / null / 空串 / none（内核源码：空值是为了兼容，刻意不拒绝）
+      expect(KernelConfigSanitizer.rejectReason(vless(null)), isNull);
+      expect(KernelConfigSanitizer.rejectReason(vless('')), isNull);
+      expect(KernelConfigSanitizer.rejectReason(vless('none')), isNull);
+      expect(KernelConfigSanitizer.rejectReason(vless('  none  ')), isNull,
+          reason: '去掉首尾空白后仍是 none，内核收到的是 trim 后的值');
+
+      // 合法：mlkem768x25519plus.<native|xorpub|random>.<1rtt|0rtt>.<公钥>
+      for (final mode in ['native', 'xorpub', 'random']) {
+        for (final rtt in ['1rtt', '0rtt']) {
+          final value = 'mlkem768x25519plus.$mode.$rtt.serverpubkey';
+          expect(KernelConfigSanitizer.isValidVlessEncryption(value), isTrue,
+              reason: value);
+          expect(KernelConfigSanitizer.rejectReason(vless(value)), isNull,
+              reason: value);
+        }
+      }
+
+      // 真机事故（0.0.6，proxy 285）：订阅把整条节点串塞进了 encryption
+      const broken =
+          '172.104.20.157;6443;jcytsbn.southbyte.xyz;5;5;/xg7+G7S2Tw3Ad1T0lFoCjJ+;false';
+      final bad = vless(broken);
+      final reason = KernelConfigSanitizer.rejectReason(bad);
+      expect(reason, isNotNull);
+      expect(reason, contains('invalid vless encryption value'));
+      expect(reason, contains('172.104.20.157;6443'),
+          reason: '日志里要能看出是哪条坏数据，但超长要截断');
+      expect(reason, isNot(contains('CjJ+;false')),
+          reason: '超过 60 字符的尾巴必须被截断，别刷屏');
+      expect(reason, contains('…（共 76 字符）'),
+          reason: '截断后要写清原值有多长，方便定位');
+
+      // 其它内核不接受的写法
+      expect(KernelConfigSanitizer.isValidVlessEncryption('NONE'), isFalse,
+          reason: '内核是小写精确匹配 none');
+      expect(KernelConfigSanitizer.isValidVlessEncryption('none.extra'), isFalse);
+      expect(
+        KernelConfigSanitizer.isValidVlessEncryption(
+            'mlkem768x25519plus.bogus.1rtt.key'),
+        isFalse,
+        reason: '模式段不合法内核会拒绝',
+      );
+      expect(
+        KernelConfigSanitizer.isValidVlessEncryption('mlkem768x25519plus.native'),
+        isFalse,
+        reason: '段数不够 4 段内核不会走 mlkem 分支',
+      );
+      // 别的协议带 encryption 字段与内核无关，不能误杀
+      final ssWithField = base();
+      ssWithField['encryption'] = broken;
+      expect(
+        KernelConfigSanitizer.rejectReason(ssWithField),
+        isNull,
+        reason: 'encryption 只对 vless 生效，不能误杀其它类型',
+      );
+    });
+
     test('endpoint 类类型缺 server/port 键要剔；别的类型与 null 值不能误杀', () {
       final noServer = base();
       noServer.remove('server');

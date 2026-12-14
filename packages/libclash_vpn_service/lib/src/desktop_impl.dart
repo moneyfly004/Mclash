@@ -566,9 +566,12 @@ class DesktopVpnServiceImpl extends VpnServicePlatform {
       final errFile = cfg.err_path.isNotEmpty
           ? File(cfg.err_path)
           : File(p.join(workDir, "kernel_stderr.txt"));
+      int logStart = 0;
       try {
         await logFile.parent.create(recursive: true);
         await errFile.writeAsString("", flush: true);
+        // 只把「本次运行」写进日志的内容算作失败原因（见 _tail 的 from 说明）。
+        logStart = await logFile.exists() ? await logFile.length() : 0;
       } catch (_) {}
 
       final logSink = logFile.openWrite(mode: FileMode.append);
@@ -789,8 +792,8 @@ class DesktopVpnServiceImpl extends VpnServicePlatform {
         try {
           await errFile.writeAsString(
             "kernel exited unexpectedly, code=$code\n"
-            "--- tail of kernel_log.txt ---\n"
-            "${await _tail(logFile, 200)}",
+            "--- tail of kernel_log.txt (this run) ---\n"
+            "${await _tail(logFile, 200, from: logStart)}",
             flush: true,
           );
         } catch (_) {}
@@ -816,13 +819,16 @@ class DesktopVpnServiceImpl extends VpnServicePlatform {
       );
       if (!ok) {
         final errText = await _readErr(errFile);
-        final kernelTail = await _tail(logFile, 40);
+        final kernelTail = await _tail(logFile, 40, from: logStart);
         await stop();
 
         final String message;
         final apiUp = await _controlApiAlive(cfg);
         if (errText.isNotEmpty) {
-          message = errText;
+          // 弹窗只给人话结论：完整日志留在 kernel_log.txt / 日志页。
+          // 原来直接把 errText（"kernel exited unexpectedly..." + 200 行日志）
+          // 整段塞进弹窗 —— 用户看到的是一屏 INFO 行，等于没提示。
+          message = summarizeKernelFailure(errText);
         } else if (apiUp && _mixedPort > 0) {
           message =
               "内核已就绪，但没有监听混合端口 $_mixedPort（配置里缺少入站监听）。\n"
@@ -1528,6 +1534,75 @@ class DesktopVpnServiceImpl extends VpnServicePlatform {
     return "";
   }
 
+  /// 把内核失败时的原始错误（含 200 行日志尾巴）压成**用户看得懂的一句话**。
+  ///
+  /// 真机报障（Windows 0.0.6）：点连接弹出「提示」，内容是
+  /// `configuration in progress" time=... level=info msg="Geodata Loader mode..."` ——
+  /// 全是 INFO 行，真正的原因（比如 `parse config: proxy 285: invalid vless
+  /// encryption value`）被埋在里面。用户看不懂、客服也没法定位。
+  ///
+  /// 规则：
+  ///   1. 优先找 `level=fatal|error` 的 `msg="..."`（mihomo 就是这么报致命错误的）；
+  ///   2. 找不到就退回第一条非空行（通常是 `kernel exited unexpectedly, code=1`）；
+  ///   3. 最多 [maxLines] 行、[maxChars] 字符，并统一加一句"完整日志看哪里"。
+  static String summarizeKernelFailure(
+    String errText, {
+    int maxLines = 3,
+    int maxChars = 400,
+  }) {
+    final lines = errText
+        .split("\n")
+        .map((l) => l.trim())
+        .where((l) => l.isNotEmpty)
+        .toList();
+    if (lines.isEmpty) {
+      return "内核启动失败（未拿到具体原因）。完整日志见「我的 → 日志」。";
+    }
+    final causes = <String>[];
+    final fatalRe = RegExp(r'level=(fatal|error)');
+    final msgRe = RegExp(r'msg="([^"]*)"');
+    for (final line in lines) {
+      if (!fatalRe.hasMatch(line)) {
+        continue;
+      }
+      final m = msgRe.firstMatch(line);
+      final text = (m?.group(1) ?? line).trim();
+      if (text.isNotEmpty && !causes.contains(text)) {
+        causes.add(text);
+      }
+      if (causes.length >= maxLines) {
+        break;
+      }
+    }
+    if (causes.isEmpty) {
+      // 没有 fatal/error 级别的行：绝不把 INFO 日志当结论塞给用户 ——
+      // 那是纯噪音（真机弹窗原样就是这种）。只找「像原因」的行。
+      final causeRe = RegExp(
+        r'(kernel exited unexpectedly|parse config error|panic:|\berror\b|\bfatal\b)',
+        caseSensitive: false,
+      );
+      final infoRe = RegExp(r'level=info');
+      for (final line in lines) {
+        if (line.startsWith("---") || infoRe.hasMatch(line)) {
+          continue;
+        }
+        if (causeRe.hasMatch(line)) {
+          causes.add(line.length > maxChars ? line.substring(0, maxChars) : line);
+          break;
+        }
+      }
+    }
+    if (causes.isEmpty) {
+      return "内核启动失败（没能从日志里拿到明确原因）。"
+          "完整日志见「我的 → 日志」（或安装目录下的 kernel_log.txt）。";
+    }
+    var body = causes.join("\n");
+    if (body.length > maxChars) {
+      body = "${body.substring(0, maxChars)}…";
+    }
+    return "$body\n\n完整日志见「我的 → 日志」（或安装目录下的 kernel_log.txt）。";
+  }
+
   @visibleForTesting
   static bool tunLooksEstablished(String logText) {
     if (logText.isEmpty) {
@@ -1546,7 +1621,12 @@ class DesktopVpnServiceImpl extends VpnServicePlatform {
     return false;
   }
 
-  static Future<String> _tail(File f, int lines) async {
+  /// 读日志文件末尾 [lines] 行；[from] 给定时**只读该偏移之后的内容**。
+  ///
+  /// 为什么要有 [from]：`kernel_log.txt` 是用 append 方式写的，跨越多天/多次启动。
+  /// 不加偏移就会把**上一次甚至上周**的日志当成这次的失败原因弹给用户
+  ///（真机报障：弹窗里全是 18:55 / 22:48 / 23:19 的历史 INFO 行）。
+  static Future<String> _tail(File f, int lines, {int from = 0}) async {
     RandomAccessFile? raf;
     try {
       if (!await f.exists()) {
@@ -1557,7 +1637,11 @@ class DesktopVpnServiceImpl extends VpnServicePlatform {
       if (length <= 0) {
         return "";
       }
-      final readFrom = length > maxBytes ? length - maxBytes : 0;
+      final floor = from > 0 && from < length ? from : 0;
+      var readFrom = length > maxBytes ? length - maxBytes : 0;
+      if (floor > readFrom) {
+        readFrom = floor;
+      }
       raf = await f.open();
       await raf.setPosition(readFrom);
       final bytes = await raf.read(length - readFrom);

@@ -151,6 +151,45 @@ class KernelConfigSanitizer {
     return _hexOnly.hasMatch(text);
   }
 
+  /// mihomo 的 vless `encryption` 合法取值（依据内核源码
+  /// `transport/vless/encryption` 的 `NewClient`，mihomo v1.19.31）：
+  ///   - 省略 / null / 空串 → 合法（内核为兼容性刻意不拒绝空值）
+  ///   - `none` → 合法（注意是**小写精确匹配**，`NONE` 内核会拒绝）
+  ///   - `mlkem768x25519plus.<native|xorpub|random>.<1rtt|0rtt>.<公钥...>` → 合法
+  ///   - 其它任何值 → `invalid vless encryption value`，并且是 **fatal**：
+  ///     整个内核起不来，不是单个节点不可用。
+  ///
+  /// 真机事故（0.0.6）：订阅里有一条 vless 节点把整串节点信息写进了
+  /// `encryption`（`172.104.20.157;6443;jcytsbn...;false`），mihomo 报
+  /// `parse config: proxy 285: invalid vless encryption value` → 全部 361 个节点
+  /// 都用不了。这里按内核口径提前剔掉它。
+  static bool isValidVlessEncryption(Object? value) {
+    if (value == null) {
+      return true;
+    }
+    // 非字符串标量（YAML 把 `none`/`123` 解析成别的类型时）按最终写进配置的样子判定。
+    final text = (value is String ? value : value.toString()).trim();
+    if (text.isEmpty || text == "none") {
+      return true;
+    }
+    final parts = text.split(".");
+    if (parts.length >= 4 && parts[0] == "mlkem768x25519plus") {
+      const mode = {"native", "xorpub", "random"};
+      const rtt = {"1rtt", "0rtt"};
+      return mode.contains(parts[1]) && rtt.contains(parts[2]);
+    }
+    return false;
+  }
+
+  /// 日志里引用原值时截断，避免一条几百字符的垃圾值刷屏。
+  static String _shortValue(Object? value, {int max = 60}) {
+    final text = value is String ? value : "${value ?? ""}";
+    if (text.length <= max) {
+      return text;
+    }
+    return "${text.substring(0, max)}…（共 ${text.length} 字符）";
+  }
+
   /// 返回 null 表示这个 node 内核能接受；否则返回内核一定会拒绝它的原因。
   ///
   /// 判定基准（全部 `mihomo -t` 实测）：mihomo 对必填字段用的是**看键在不在**，
@@ -162,6 +201,8 @@ class KernelConfigSanitizer {
   ///     （`server:`(null)、`port: 0`、`port: 70000` 内核都收，只记 warning）
   ///   - `reality-opts.public-key` 缺失 → `has unset fields: public-key`
   ///   - `reality-opts.short-id` 值非法 → `invalid REALITY short ID`
+  ///   - vless 的 `encryption` 非空且不是 `none` / `mlkem768x25519plus.*`
+  ///     → `invalid vless encryption value`
   static String? rejectReason(Map<dynamic, dynamic> proxy) {
     if (!proxy.containsKey("name")) {
       return "缺少 name（内核：proxy N: '' has unset fields: name）";
@@ -170,13 +211,21 @@ class KernelConfigSanitizer {
     if (type is! String || type.trim().isEmpty) {
       return "缺少 type（内核：missing type / unsupport proxy type）";
     }
-    if (_endpointTypes.contains(type.trim().toLowerCase())) {
+    final typeName = type.trim().toLowerCase();
+    if (_endpointTypes.contains(typeName)) {
       if (!proxy.containsKey("server")) {
         return "缺少 server（内核：has unset fields: server）";
       }
       if (!proxy.containsKey("port")) {
         return "缺少 port（内核：has unset fields: port）";
       }
+    }
+    // vless 的 encryption 只能是 none / 省略 / mlkem768x25519plus.*，
+    // 其它值内核直接 fatal（真机事故：订阅把整条节点串塞进了 encryption）。
+    if (typeName == "vless" && !isValidVlessEncryption(proxy["encryption"])) {
+      return "vless 的 encryption 非法（${_shortValue(proxy["encryption"])}）："
+          "只接受 none / 省略 / mlkem768x25519plus.*"
+          "（内核：invalid vless encryption value）";
     }
     final reality = proxy["reality-opts"];
     if (reality == null) {
@@ -467,9 +516,16 @@ class KernelConfigSanitizer {
     }
 
     if (rejections.isNotEmpty) {
+      // 逐条列名字 + 原因：用户看到"少了一个节点"必须能在日志里查到是哪一个、
+      // 为什么被剔除（多半是订阅/面板把字段写坏了，要回去改源）。
+      const shown = 5;
+      final head = rejections.take(shown).map((e) => e.toString()).join("；");
+      final rest = rejections.length > shown
+          ? "；…还有 ${rejections.length - shown} 个（详见订阅源）"
+          : "";
       warnings.add(
-        "已剔除 ${rejections.length} 个内核会拒绝的节点："
-        "${rejections.map((e) => e.toString()).join("；")}",
+        "已剔除 ${rejections.length} 个内核会拒绝的节点（否则整个内核都起不来）："
+        "$head$rest",
       );
     }
     if (removedGroups.isNotEmpty) {
