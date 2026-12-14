@@ -89,6 +89,72 @@ case "${TARGET}" in
   *) echo "未知 --target: ${TARGET}" >&2; exit 1 ;;
 esac
 
+
+# ── zip 解压/校验（不依赖 unzip）──────────────────────────────────────────
+#
+# 为什么需要这段：GitHub Actions 的 windows-latest 镜像**不再预装 unzip**
+# （2026-12-14 实测：`tool/fetch_mihomo.sh: line 100: unzip: command not found`，
+#  直接让整个 Windows 发布 job 失败）。Git Bash 里能用的替代依次是：
+# python3 的 zipfile（镜像一定有）→ 7z → PowerShell 的 Expand-Archive。
+zip_test() {
+  local f="$1"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -qq -t "$f" >/dev/null 2>&1
+    return $?
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 -m zipfile -t "$f" >/dev/null 2>&1
+    return $?
+  fi
+  if command -v 7z >/dev/null 2>&1; then
+    7z t "$f" >/dev/null 2>&1
+    return $?
+  fi
+  if command -v pwsh >/dev/null 2>&1 || command -v powershell >/dev/null 2>&1; then
+    # PowerShell 没有"只测试不落盘"的等价命令：解到临时目录后再验证目录非空即算通过
+    local probe
+    probe="$(mktemp -d)"
+    if zip_extract "$f" "$probe"; then
+      rm -rf "$probe"
+      return 0
+    fi
+    rm -rf "$probe"
+    return 1
+  fi
+  echo "错误: 没有可用的 zip 工具（unzip / python3 / 7z / PowerShell 都不可用）" >&2
+  return 127
+}
+
+zip_extract() {
+  local f="$1" dest="$2"
+  mkdir -p "$dest"
+  if command -v unzip >/dev/null 2>&1; then
+    unzip -oq "$f" -d "$dest"
+    return $?
+  fi
+  if command -v python3 >/dev/null 2>&1; then
+    python3 - "$f" "$dest" <<'PYZIP'
+import sys, zipfile
+zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])
+PYZIP
+    return $?
+  fi
+  if command -v 7z >/dev/null 2>&1; then
+    7z x -y -o"$dest" "$f" >/dev/null
+    return $?
+  fi
+  if command -v pwsh >/dev/null 2>&1; then
+    pwsh -NoProfile -Command "Expand-Archive -Force -LiteralPath '$f' -DestinationPath '$dest'"
+    return $?
+  fi
+  if command -v powershell >/dev/null 2>&1; then
+    powershell -NoProfile -Command "Expand-Archive -Force -LiteralPath '$f' -DestinationPath '$dest'"
+    return $?
+  fi
+  echo "错误: 没有可用的 zip 解压工具" >&2
+  return 127
+}
+
 echo "目标 ${TARGET} / 版本 v${VERSION}"
 echo "下载 ${ASSET} ..."
 mkdir -p "${ROOT}/build/mihomo"
@@ -97,8 +163,8 @@ if [ "${TARGET}" = "windows" ]; then
   curl -fL --retry 5 --retry-delay 3 --retry-all-errors --max-time 600 \
     -o "${TMP}/mihomo.zip" "${BASE}/${ASSET}"
   # zip 完整性：截断的包会在解到一半才报错，且错误很难懂
-  unzip -qq -t "${TMP}/mihomo.zip" >/dev/null || { echo "错误: zip 完整性检查未通过" >&2; exit 1; }
-  unzip -oq "${TMP}/mihomo.zip" -d "${TMP}/sb"
+  zip_test "${TMP}/mihomo.zip" || { echo "错误: zip 完整性检查未通过" >&2; exit 1; }
+  zip_extract "${TMP}/mihomo.zip" "${TMP}/sb" || { echo "错误: zip 解压失败" >&2; exit 1; }
   EXE="$(find "${TMP}/sb" -iname '*.exe' | head -1)"
   [ -n "${EXE}" ] || { echo "错误: zip 内未找到 exe" >&2; exit 1; }
   cp "${EXE}" "${OUT}"
