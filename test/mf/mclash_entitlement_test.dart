@@ -45,6 +45,8 @@ void main() {
   });
 
   tearDown(() async {
+    // 同上：先让排队写入落盘，避免它跨用例污染下一个用例的租约文件。
+    await MclashEntitlement.debugFlushPersist();
     MclashEntitlement.debugReset();
     try {
       await dir.delete(recursive: true);
@@ -504,6 +506,11 @@ void main() {
       expect(MclashEntitlement.tampered, isFalse);
       // 模拟"重启 App"：重置内存态后重新加载 —— 文件里已是重签过的租约，
       // 必须能正常解析（否则用户每次启动都会再看到一次"授权异常"）
+      //
+      // 先把排队中的写入落盘：check() 里有一处 unawaited(_persist())，不等它
+      // 完成就 debugReset()（会换掉队列并清掉密钥覆盖），那笔迟到的写会用别的
+      // 密钥覆盖刚修好的租约 —— CI 上就是这么偶发挂的。
+      await MclashEntitlement.debugFlushPersist();
       MclashEntitlement.debugReset();
       MclashEntitlement.debugDirOverride = () async => dir.path;
       MclashEntitlement.debugKeyOverride = () async => "test-key";

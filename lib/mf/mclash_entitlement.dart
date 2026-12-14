@@ -832,6 +832,20 @@ abstract final class MclashEntitlement {
     _persistQueue = Future<void>.value();
   }
 
+  /// 等所有排队中的租约写入真正落盘。
+  ///
+  /// 为什么测试需要它：`check()` 里有一处 `unawaited(_persist())`（只更新
+  /// lastSeenAt），而 `debugReset()` 会同步把 `_persistQueue` 换掉、并把
+  /// `debugKeyOverride` 清空 —— 如果测试没等这笔写完成就 `debugReset()` + 重新
+  /// `load()`，那笔"迟到"的写会用一个**别的密钥**覆盖刚刚修好的租约，
+  /// 表现为偶发（CI 上必现、本机不一定）的 `verifiedAt == null`。
+  @visibleForTesting
+  static Future<void> debugFlushPersist() async {
+    try {
+      await _persistQueue;
+    } catch (_) {}
+  }
+
   @visibleForTesting
   static Future<void> debugSetLease({
     DateTime? verifiedAt,
