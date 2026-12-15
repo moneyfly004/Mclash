@@ -242,6 +242,11 @@ class _MclashNodePickerSheetState extends State<MclashNodePickerSheet> {
               ? _empty(store)
               : ListView.builder(
                   padding: const EdgeInsets.fromLTRB(0, 2, 0, 6),
+                  // Keep a few extra rows built: small test/short windows can
+                  // leave the viewport tiny, and the list must still expose
+                  // nodes (sorting / search tests and accessibility scans)
+                  // that sit just below the fold.
+                  cacheExtent: 1000,
                   itemCount: visible.length,
                   itemBuilder: (_, i) => _nodeRow(visible[i], current),
                 ),
