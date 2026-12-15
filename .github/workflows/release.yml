@@ -650,17 +650,21 @@ jobs:
           fail_on_unmatched_files: true
           # Release notes are ENGLISH ONLY (product requirement).
           body: |
+            ### New
+            - Rebuilt the connect experience around a one-tap power orb, floating navigation, and a
+              compact layout that keeps the quick country filters visible without scrolling.
+            - Added a redesigned node picker with refresh, test-all, search, automatic best-node
+              selection, and clearer latency / current-node / UDP labels.
+            - Made the active routing mode unmistakable: Rule / Global / TUN now use a filled accent
+              pill with a check mark.
             ### Fixed
-            - Account session no longer gets stuck after an in-place update: an expired/invalid
-              token is now detected (the backend answers `HTTP 401` with an empty body) and the app
-              returns to the sign-in screen instead of showing "Failed to load account information".
-            - "Unable to verify subscription status" no longer blocks paying users: authorization
-              verification now requires a real lease renewal, refreshes are de-duplicated, and a
-              signed-out user is told to sign in instead of being told the server is unreachable.
-            - The data directory can no longer silently fall back to `%TEMP%` (which made the
-              session/lease disappear after an update); a stable per-user path is used instead.
-            - The "Account" page now falls back to the locally cached account data on transient
-              network failures instead of showing an error card.
+            - Direct mode no longer displays a stale pinned node as the current node.
+            - Keyboard focus, Enter/Space activation, and ripple feedback restored for the power orb,
+              cards, navigation, and mode selector.
+            - The connection screen now fits the default desktop window without pushing quick
+              countries below the fold.
+            - Includes all account/session, entitlement, data-directory, and Windows compatibility
+              fixes from v0.0.7.
 
   # ---- 自动补跑 ----
   # GitHub 上偶发「job 被直接 cancel」「flutter-action 网络抖动 exit 56」这类
