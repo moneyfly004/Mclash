@@ -12,7 +12,6 @@ import 'package:mclash/screens/home_screen_widgets.dart';
 import 'package:mclash/screens/mclash_node_picker_sheet.dart';
 
 void main() {
-
   // 固定语言：这些页面的文案现在走 i18n，而测试环境的语言取决于**宿主系统** ——
   // 不固定就会出现"英文机器挂、中文机器过"。这里固定简中，与断言里的中文一致。
   // ⚠️ zh-CN 是 deferred 加载的，只能在 setUpAll 里异步设置：放进 testWidgets 的
@@ -122,16 +121,24 @@ void main() {
   testWidgets('列表按延迟升序：最快的排最前，没测到的排最后', (tester) async {
     await pumpSheet(tester);
 
+    // On Linux CI the picker takes the mobile bottom-sheet branch, whose
+    // viewport is shorter than the macOS dialog branch: the last row can be
+    // built in the list cache and be offstage. Include offstage rows; this
+    // test is about sort order, not about how many rows fit in the viewport.
     final tys = tester
-        .widgetList<Text>(find.byType(Text))
+        .widgetList<Text>(find.byType(Text, skipOffstage: false))
         .map((t) => t.data ?? "")
-        .where((t) => t.contains("香港 0") || t.contains("日本 01") || t.contains("美国 HY2"))
+        .where(
+          (t) =>
+              t.contains("香港 0") || t.contains("日本 01") || t.contains("美国 HY2"),
+        )
         .toList();
-    expect(
-      tys,
-      ["🇭🇰 香港 02", "🇭🇰 香港 01", "🇯🇵 日本 01", "🇺🇸 美国 HY2"],
-      reason: '60ms → 120ms → 200ms → 未测速（香港 02 必须排在香港 01 前面）',
-    );
+    expect(tys, [
+      "🇭🇰 香港 02",
+      "🇭🇰 香港 01",
+      "🇯🇵 日本 01",
+      "🇺🇸 美国 HY2",
+    ], reason: '60ms → 120ms → 200ms → 未测速（香港 02 必须排在香港 01 前面）');
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));
@@ -156,11 +163,7 @@ void main() {
   testWidgets('当前选中标志：当前节点有勾 + 「当前」字样', (tester) async {
     await pumpSheet(tester, current: "🇭🇰 香港 01");
 
-    expect(
-      find.text("当前"),
-      findsOneWidget,
-      reason: '用户报障：切换面板里看不出哪个是当前节点',
-    );
+    expect(find.text("当前"), findsOneWidget, reason: '用户报障：切换面板里看不出哪个是当前节点');
     expect(find.byIcon(Icons.check), findsOneWidget);
 
     await tester.pumpWidget(const SizedBox.shrink());
@@ -187,7 +190,8 @@ void main() {
     expect(
       find.text("当前"),
       findsOneWidget,
-      reason: '主页那一行必须把**原始节点名**给弹层（不是带 "(120 ms)" 的显示串），'
+      reason:
+          '主页那一行必须把**原始节点名**给弹层（不是带 "(120 ms)" 的显示串），'
           '否则永远匹配不上节点名 → 没有选中标志',
     );
 
@@ -198,11 +202,7 @@ void main() {
   testWidgets('只有「打开完整节点列表」才会切标签页（显式操作）', (tester) async {
     await pumpSheet(tester);
 
-    expect(
-      tabSwitches,
-      isEmpty,
-      reason: '打开弹层本身不该切页；否则等于又跳回「节点列表」',
-    );
+    expect(tabSwitches, isEmpty, reason: '打开弹层本身不该切页；否则等于又跳回「节点列表」');
 
     await tester.tap(find.textContaining("打开完整节点列表"));
     await tester.pumpAndSettle();
@@ -215,13 +215,31 @@ void main() {
   testWidgets('弹层内按名字搜索（不必跳页找节点）', (tester) async {
     await pumpSheet(tester);
 
-    expect(find.byKey(const ValueKey("picker-node-🇯🇵 日本 01")), findsOneWidget);
-    expect(find.byKey(const ValueKey("picker-node-🇺🇸 美国 HY2")), findsOneWidget);
+    expect(
+      find.byKey(const ValueKey("picker-node-🇯🇵 日本 01"), skipOffstage: false),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const ValueKey("picker-node-🇺🇸 美国 HY2"),
+        skipOffstage: false,
+      ),
+      findsOneWidget,
+    );
 
     await tester.enterText(find.byType(TextField), "日本");
     await tester.pumpAndSettle();
-    expect(find.byKey(const ValueKey("picker-node-🇯🇵 日本 01")), findsOneWidget);
-    expect(find.byKey(const ValueKey("picker-node-🇺🇸 美国 HY2")), findsNothing);
+    expect(
+      find.byKey(const ValueKey("picker-node-🇯🇵 日本 01"), skipOffstage: false),
+      findsOneWidget,
+    );
+    expect(
+      find.byKey(
+        const ValueKey("picker-node-🇺🇸 美国 HY2"),
+        skipOffstage: false,
+      ),
+      findsNothing,
+    );
 
     await tester.enterText(find.byType(TextField), "没有这个节点");
     await tester.pumpAndSettle();
@@ -249,8 +267,12 @@ void main() {
   testWidgets('UDP 节点如实标注（不编延迟，用紧凑标签不占一行）', (tester) async {
     await pumpSheet(tester);
 
-    expect(find.text("UDP"), findsWidgets);
-    expect(find.text("—"), findsWidgets, reason: '没测过就该显示占位符，而不是 0ms');
+    expect(find.text("UDP", skipOffstage: false), findsWidgets);
+    expect(
+      find.text("—", skipOffstage: false),
+      findsWidgets,
+      reason: '没测过就该显示占位符，而不是 0ms',
+    );
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));
@@ -289,7 +311,9 @@ void main() {
     await tester.pumpWidget(
       TranslationProvider(
         child: const MaterialApp(
-          home: Scaffold(body: SingleChildScrollView(child: HomeScreenWidgetPart1())),
+          home: Scaffold(
+            body: SingleChildScrollView(child: HomeScreenWidgetPart1()),
+          ),
         ),
       ),
     );
@@ -301,16 +325,8 @@ void main() {
     await tester.tap(row);
     await tester.pumpAndSettle();
 
-    expect(
-      find.text("选择节点"),
-      findsOneWidget,
-      reason: '点这一行应当在主页就地弹层选节点',
-    );
-    expect(
-      tabSwitches,
-      isEmpty,
-      reason: '不能再把用户甩到「节点列表」整页（用户反馈的原始问题）',
-    );
+    expect(find.text("选择节点"), findsOneWidget, reason: '点这一行应当在主页就地弹层选节点');
+    expect(tabSwitches, isEmpty, reason: '不能再把用户甩到「节点列表」整页（用户反馈的原始问题）');
 
     await tester.pumpWidget(const SizedBox.shrink());
     await tester.pump(const Duration(milliseconds: 50));
