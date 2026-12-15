@@ -1,4 +1,3 @@
-
 library;
 
 import 'dart:async';
@@ -21,6 +20,7 @@ import 'package:mclash/mf/mclash_node_autopick.dart';
 import 'package:mclash/mf/mclash_nodes_store.dart';
 import 'package:mclash/screens/theme_config.dart';
 import 'package:mclash/screens/theme_define.dart';
+import 'package:mclash/screens/widgets/mclash_aurora.dart';
 
 class MclashSubscriptionCard extends StatelessWidget {
   const MclashSubscriptionCard({super.key});
@@ -33,10 +33,14 @@ class MclashSubscriptionCard extends StatelessWidget {
     final blocked = acc.isBlocked;
     final parts = <String>[
       if (info.planName.isNotEmpty) info.planName,
-      if (info.expireDate.isNotEmpty) t.homeScreen.expiresOn(date: info.expireDate),
-      if (info.deviceText != null) t.homeScreen.devicesText(text: info.deviceText!),
+      if (info.expireDate.isNotEmpty)
+        t.homeScreen.expiresOn(date: info.expireDate),
+      if (info.deviceText != null)
+        t.homeScreen.devicesText(text: info.deviceText!),
     ];
-    final text = blocked ? "${acc.blockEmoji} ${acc.blockTitle}" : parts.join(" · ");
+    final text = blocked
+        ? "${acc.blockEmoji} ${acc.blockTitle}"
+        : parts.join(" · ");
     if (text.isEmpty) {
       return const SizedBox.shrink();
     }
@@ -54,7 +58,9 @@ class MclashSubscriptionCard extends StatelessWidget {
           child: Row(
             children: [
               Icon(
-                blocked ? Icons.error_outline : Icons.workspace_premium_outlined,
+                blocked
+                    ? Icons.error_outline
+                    : Icons.workspace_premium_outlined,
                 size: 16,
                 color: blocked ? Colors.red : ThemeDefine.kColorBlue,
               ),
@@ -97,6 +103,7 @@ class MclashDeviceQuotaBar extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = Translations.of(context);
+    final p = MclashAuroraPalette.of(context);
     return AnimatedBuilder(
       animation: MclashAccountService.instance,
       builder: (context, _) {
@@ -108,30 +115,37 @@ class MclashDeviceQuotaBar extends StatelessWidget {
           key: const ValueKey("home-device-quota-bar"),
           width: double.infinity,
           margin: const EdgeInsets.only(bottom: 12),
-          padding: const EdgeInsets.fromLTRB(12, 10, 8, 10),
+          padding: const EdgeInsets.fromLTRB(14, 10, 8, 10),
           decoration: BoxDecoration(
-            color: ThemeDefine.kColorBlue.withValues(alpha: 0.08),
-            borderRadius: BorderRadius.circular(10),
-            border: Border.all(
-              color: ThemeDefine.kColorBlue.withValues(alpha: 0.4),
-            ),
+            color: p.accentTint,
+            borderRadius: BorderRadius.circular(18),
+            border: Border.all(color: p.accent.withValues(alpha: 0.16)),
           ),
           child: Row(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              const Icon(
-                Icons.devices_other,
-                size: 18,
-                color: ThemeDefine.kColorBlue,
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.devices_other_rounded,
+                  size: 18,
+                  color: p.accent,
+                ),
               ),
               const SizedBox(width: 8),
               Expanded(
                 child: Text(
                   hint,
-                  style: const TextStyle(fontSize: 12, height: 1.35),
+                  style: TextStyle(fontSize: 12, height: 1.35, color: p.ink),
                 ),
               ),
               TextButton(
+                style: TextButton.styleFrom(
+                  foregroundColor: p.accent,
+                  padding: const EdgeInsets.symmetric(horizontal: 8),
+                  minimumSize: const Size(0, 32),
+                  tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+                ),
                 onPressed: () => Navigator.push(
                   context,
                   MaterialPageRoute(
@@ -160,76 +174,107 @@ class MclashQuickCountries extends StatelessWidget {
       animation: MclashNodesStore.instance,
       builder: (context, _) {
         final store = MclashNodesStore.instance;
-    final t = Translations.of(context);
+        final t = Translations.of(context);
+        final p = MclashAuroraPalette.of(context);
         final codes = store.topCountries(limit: kCountryCount);
         if (codes.isEmpty) {
           return const SizedBox.shrink();
         }
         final latency = store.bestLatencyByCountry;
-        return Card(
-          child: Padding(
-            padding: const EdgeInsets.fromLTRB(16, 12, 16, 14),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Row(
-                  children: [
-                    Text(
-                      t.homeScreen.quickCountries,
-                      style: TextStyle(
-                        fontSize: 14,
-                        fontWeight: ThemeConfig.kFontWeightListItem,
-                      ),
-                    ),
-                    const Spacer(),
-                    Text(
-                      t.homeScreen.nodeCount(count: store.nodes.length),
-                      style: const TextStyle(
-                        fontSize: 11,
-                        color: ThemeDefine.kColorGrey,
-                      ),
-                    ),
-                  ],
-                ),
-                const SizedBox(height: 10),
-                Padding(
-                  padding: const EdgeInsets.only(bottom: 8),
-                  child: Tooltip(
-                    message: t.homeScreen.autoBestTip,
-                    child: ActionChip(
-                      key: const ValueKey("home-country-auto-best"),
-                      avatar: const Icon(Icons.auto_awesome, size: 15),
-                      label: Text(
-                        t.homeScreen.autoBest,
-                        style: TextStyle(fontSize: 12),
-                      ),
-                      onPressed: () => _onTapAutoBest(context),
-                    ),
-                  ),
-                ),
-                for (var row = 0; row < 2; row++)
-                  Padding(
-                    padding: EdgeInsets.only(top: row == 0 ? 0 : 8),
+        return MclashAuroraCard(
+          padding: const EdgeInsets.fromLTRB(14, 12, 14, 12),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Row(
+                children: [
+                  Expanded(
                     child: Row(
                       children: [
-                        for (var col = 0; col < 3; col++)
-                          Expanded(
-                            child: Padding(
-                              padding: EdgeInsets.only(left: col == 0 ? 0 : 8),
-                              child: _countryChip(
-                                context,
-                                store,
-                                codes,
-                                row * 3 + col,
-                                latency,
-                              ),
+                        Flexible(
+                          child: Text(
+                            t.homeScreen.quickCountries,
+                            maxLines: 1,
+                            overflow: TextOverflow.ellipsis,
+                            style: TextStyle(
+                              fontSize: 13.5,
+                              fontWeight: FontWeight.w700,
+                              color: p.ink,
                             ),
                           ),
+                        ),
+                        const SizedBox(width: 6),
+                        Text(
+                          t.homeScreen.nodeCount(count: store.nodes.length),
+                          style: TextStyle(fontSize: 10.5, color: p.inkMuted),
+                        ),
                       ],
                     ),
                   ),
-              ],
-            ),
+                  const SizedBox(width: 8),
+                  Tooltip(
+                    message: t.homeScreen.autoBestTip,
+                    child: Material(
+                      color: p.accentTint,
+                      borderRadius: BorderRadius.circular(999),
+                      clipBehavior: Clip.antiAlias,
+                      child: InkWell(
+                        key: const ValueKey("home-country-auto-best"),
+                        borderRadius: BorderRadius.circular(999),
+                        onTap: () => _onTapAutoBest(context),
+                        child: Padding(
+                          padding: const EdgeInsets.symmetric(
+                            horizontal: 9,
+                            vertical: 6,
+                          ),
+                          child: Row(
+                            mainAxisSize: MainAxisSize.min,
+                            children: [
+                              Icon(
+                                Icons.auto_awesome_rounded,
+                                size: 13,
+                                color: p.accent,
+                              ),
+                              const SizedBox(width: 4),
+                              Text(
+                                t.homeScreen.autoBest,
+                                style: TextStyle(
+                                  fontSize: 11,
+                                  fontWeight: FontWeight.w600,
+                                  color: p.accent,
+                                ),
+                              ),
+                            ],
+                          ),
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+              const SizedBox(height: 8),
+              for (var row = 0; row < 2; row++)
+                Padding(
+                  padding: EdgeInsets.only(top: row == 0 ? 0 : 6),
+                  child: Row(
+                    children: [
+                      for (var col = 0; col < 3; col++)
+                        Expanded(
+                          child: Padding(
+                            padding: EdgeInsets.only(left: col == 0 ? 0 : 6),
+                            child: _countryChip(
+                              context,
+                              store,
+                              codes,
+                              row * 3 + col,
+                              latency,
+                            ),
+                          ),
+                        ),
+                    ],
+                  ),
+                ),
+            ],
           ),
         );
       },
@@ -247,6 +292,7 @@ class MclashQuickCountries extends StatelessWidget {
       return const SizedBox.shrink();
     }
     final t = Translations.of(context);
+    final p = MclashAuroraPalette.of(context);
     final code = codes[index];
     final ms = latency[code];
     final label = MclashCountryLabel.of(context, code);
@@ -255,13 +301,14 @@ class MclashQuickCountries extends StatelessWidget {
       message: t.homeScreen.pickCountryTip(label: label),
       child: InkWell(
         key: ValueKey("home-country-$code"),
-        borderRadius: BorderRadius.circular(10),
+        borderRadius: BorderRadius.circular(14),
         onTap: () => _onTapCountry(context, store, code),
         child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 7),
+          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 6),
           decoration: BoxDecoration(
-            border: Border.all(color: ThemeDefine.kColorGrey, width: 0.6),
-            borderRadius: BorderRadius.circular(10),
+            color: p.surfaceSoft,
+            border: Border.all(color: p.hairline),
+            borderRadius: BorderRadius.circular(14),
           ),
           child: Row(
             mainAxisAlignment: MainAxisAlignment.center,
@@ -271,18 +318,17 @@ class MclashQuickCountries extends StatelessWidget {
                   "${MclashNodeCountry.flagFor(code)} $label",
                   maxLines: 1,
                   overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontSize: 12),
+                  style: TextStyle(fontSize: 11, color: p.ink),
                 ),
               ),
               if (ms != null) ...[
-                const SizedBox(width: 4),
+                const SizedBox(width: 3),
                 Text(
                   "${ms}ms",
                   style: TextStyle(
-                    fontSize: 11,
-                    color: ms < 800
-                        ? ThemeDefine.kColorGreenBright
-                        : ThemeDefine.kColorGrey,
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: ms < 800 ? p.success : p.inkMuted,
                   ),
                 ),
               ],
@@ -363,8 +409,15 @@ class MclashQuickCountries extends StatelessWidget {
       SnackBar(
         content: Text(
           err == null
-              ? t.homeScreen.switchedCountry(country: country, node: node.name, ms: ms)
-              : t.homeScreen.filterCountryFailed(country: country, err: err.message),
+              ? t.homeScreen.switchedCountry(
+                  country: country,
+                  node: node.name,
+                  ms: ms,
+                )
+              : t.homeScreen.filterCountryFailed(
+                  country: country,
+                  err: err.message,
+                ),
         ),
       ),
     );
@@ -403,9 +456,7 @@ Future<_DeviceFullChoice?> _showDeviceFullDialog(
           child: Text(
             text,
             maxLines: 20,
-            style: const TextStyle(
-              fontSize: ThemeConfig.kFontSizeListSubItem,
-            ),
+            style: const TextStyle(fontSize: ThemeConfig.kFontSizeListSubItem),
           ),
         ),
         const SizedBox(height: 20),
@@ -478,7 +529,6 @@ Future<void> showMclashAccountGateDialog(BuildContext context) async {
         "${acc.blockEmoji}\n${acc.blockTitle}\n\n${acc.blockText}",
       );
       if (ok == true) {
-
         MainTabController.instance?.setTab(3);
       }
       return;
@@ -595,7 +645,9 @@ Future<void> _showEntitlementGateDialog(
   MclashEntitlementDecision decision,
 ) async {
   final t = Translations.of(context);
-  final title = decision.title.isEmpty ? t.homeScreen.cannotConnect : decision.title;
+  final title = decision.title.isEmpty
+      ? t.homeScreen.cannotConnect
+      : decision.title;
   final message = decision.message.isEmpty ? title : decision.message;
   try {
     await DialogUtils.showAlertDialog(
@@ -609,7 +661,6 @@ Future<void> _showEntitlementGateDialog(
     Log.w("mclashCheckAccountGate: 弹出提示失败 $err");
   }
 }
-
 
 class MclashHomeHeader extends StatelessWidget {
   const MclashHomeHeader({super.key});
@@ -727,24 +778,33 @@ class MclashHomeHeader extends StatelessWidget {
                   final brand = _brand(t);
                   // 估算两块内容各要多少宽：品牌块 = logo + 间距 + 两行文字里较宽的一行；
                   // 信息条 = 内边距 + 图标 + 文字 + 展开箭头。
-                  final brandNeed = _kLogoSize +
+                  final brandNeed =
+                      _kLogoSize +
                       _kLogoGap +
                       math.max(
-                        measureTextWidth(context, AppUtils.getName(),
-                            _kBrandNameStyle),
                         measureTextWidth(
-                            context, t.homeScreen.subscriptionAutoSync,
-                            _kBrandSubStyle),
+                          context,
+                          AppUtils.getName(),
+                          _kBrandNameStyle,
+                        ),
+                        measureTextWidth(
+                          context,
+                          t.homeScreen.subscriptionAutoSync,
+                          _kBrandSubStyle,
+                        ),
                       );
                   final pillNeed = pillText.isEmpty
                       ? 0.0
                       : 10 +
-                          14 +
-                          5 +
-                          measureTextWidth(
-                              context, pillText, const TextStyle(fontSize: 12)) +
-                          15 +
-                          8;
+                            14 +
+                            5 +
+                            measureTextWidth(
+                              context,
+                              pillText,
+                              const TextStyle(fontSize: 12),
+                            ) +
+                            15 +
+                            8;
                   final fits =
                       brandNeed + 10 + pillNeed <= c.maxWidth && pillNeed > 0;
                   if (!fits) {

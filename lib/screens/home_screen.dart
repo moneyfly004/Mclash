@@ -24,6 +24,7 @@ import 'package:mclash/screens/themes.dart';
 import 'package:mclash/screens/user_agreement_screen.dart';
 import 'package:mclash/screens/webview_helper.dart';
 import 'package:mclash/screens/widgets/framework.dart';
+import 'package:mclash/screens/widgets/mclash_aurora.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:hotkey_manager/hotkey_manager.dart';
@@ -118,7 +119,6 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
     } catch (e) {}
 
     if (agreement != null) {
-
       return;
     }
     if (Platform.isMacOS) {
@@ -251,6 +251,7 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
     var themes = Provider.of<Themes>(context, listen: false);
 
     return Scaffold(
+      backgroundColor: Colors.transparent,
       appBar: PreferredSize(
         preferredSize: Size.zero,
         child: AppBar(
@@ -264,45 +265,54 @@ class _HomeScreenState extends LasyRenderingState<HomeScreen>
           ),
         ),
       ),
-      body: SafeArea(
-        child: Column(
-          children: [
-
-            const MclashHomeHeader(),
-            Expanded(
-              child: Padding(
-                padding: const EdgeInsets.fromLTRB(20, 15, 20, 0),
+      body: MclashAuroraBackdrop(
+        child: SafeArea(
+          child: Column(
+            children: [
+              Center(
+                child: ConstrainedBox(
+                  constraints: const BoxConstraints(maxWidth: 560),
+                  child: const MclashHomeHeader(),
+                ),
+              ),
+              Expanded(
                 child: SingleChildScrollView(
-                  child: AnimatedBuilder(
-                    animation: MclashAccountService.instance,
-                    builder: (context, _) {
-                      final blocked = MclashAccountService.instance.isBlocked;
-                      return Column(
-                        mainAxisAlignment: MainAxisAlignment.start,
-                        children: [
-
-                          if (blocked) ...[
-                            const MclashSubscriptionCard(
-                              key: ValueKey('home-sub-bar'),
-                            ),
-                            const SizedBox(height: 12),
-                          ],
-                          HomeScreenWidgetPart1(
-                            key: const ValueKey('home-connect-card'),
-                          ),
-                          const MclashDeviceQuotaBar(),
-                          const SizedBox(height: 12),
-                          const MclashQuickCountries(
-                            key: ValueKey('home-quick-countries'),
-                          ),
-                        ],
-                      );
-                    },
+                  padding: const EdgeInsets.fromLTRB(18, 2, 18, 8),
+                  child: Center(
+                    child: ConstrainedBox(
+                      constraints: const BoxConstraints(maxWidth: 560),
+                      child: AnimatedBuilder(
+                        animation: MclashAccountService.instance,
+                        builder: (context, _) {
+                          final blocked =
+                              MclashAccountService.instance.isBlocked;
+                          return Column(
+                            mainAxisAlignment: MainAxisAlignment.start,
+                            children: [
+                              if (blocked) ...[
+                                const MclashSubscriptionCard(
+                                  key: ValueKey('home-sub-bar'),
+                                ),
+                                const SizedBox(height: 12),
+                              ],
+                              HomeScreenWidgetPart1(
+                                key: const ValueKey('home-connect-card'),
+                              ),
+                              const MclashDeviceQuotaBar(),
+                              const SizedBox(height: 10),
+                              const MclashQuickCountries(
+                                key: ValueKey('home-quick-countries'),
+                              ),
+                            ],
+                          );
+                        },
+                      ),
+                    ),
                   ),
                 ),
               ),
-            ),
-          ],
+            ],
+          ),
         ),
       ),
     );

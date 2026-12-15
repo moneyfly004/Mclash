@@ -1,6 +1,5 @@
 import 'dart:async';
 
-import 'package:flutter/cupertino.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:mclash/app/clash/clash_http_api.dart';
@@ -13,7 +12,6 @@ import 'package:mclash/mf/mclash_nodes_store.dart';
 import 'package:mclash/screens/home_screen_widgets.dart';
 
 void main() {
-
   // 固定语言：这些页面的文案现在走 i18n，而测试环境的语言取决于**宿主系统** ——
   // 不固定就会出现"英文机器挂、中文机器过"。这里固定简中，与断言里的中文一致。
   // ⚠️ zh-CN 是 deferred 加载的，只能在 setUpAll 里异步设置：放进 testWidgets 的
@@ -69,13 +67,7 @@ void main() {
     await tester.pump(const Duration(milliseconds: 50));
   }
 
-  Finder connectSwitch() {
-    final cupertino = find.byType(CupertinoSwitch);
-    if (cupertino.evaluate().isNotEmpty) {
-      return cupertino;
-    }
-    return find.byType(Switch);
-  }
+  Finder connectOrb() => find.byKey(const ValueKey('home-connect-card-tap'));
 
   testWidgets('点连接：VPNService 还没返回，界面就已经显示「正在连接…」', (tester) async {
     final gate = Completer<bool>();
@@ -84,13 +76,14 @@ void main() {
     await pumpHome(tester);
     expect(find.text("点击开关连接"), findsOneWidget);
 
-    await tester.tap(connectSwitch());
-    await tester.pump(); 
+    await tester.tap(connectOrb());
+    await tester.pump();
 
     expect(
       find.text("正在连接…"),
       findsOneWidget,
-      reason: '点击到插件发出 connecting 事件之间的等待期，界面必须有反馈，'
+      reason:
+          '点击到插件发出 connecting 事件之间的等待期，界面必须有反馈，'
           '否则用户感受就是「点了半天没反应」（旧的报障）',
     );
 
@@ -116,7 +109,7 @@ void main() {
     }
     await tester.pump(const Duration(milliseconds: 50));
 
-    await tester.tap(connectSwitch());
+    await tester.tap(connectOrb());
     await tester.pump();
     expect(
       find.text("正在断开…"),

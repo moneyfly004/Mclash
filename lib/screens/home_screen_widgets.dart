@@ -17,21 +17,21 @@ import 'package:mclash/app/utils/platform_utils.dart';
 import 'package:mclash/app/utils/vpn_action_handler.dart';
 import 'package:mclash/i18n/strings.g.dart';
 import 'package:mclash/screens/dialog_utils.dart';
-import 'package:mclash/screens/theme_config.dart';
 import 'package:mclash/mf/mclash_account_service.dart';
 import 'package:mclash/mf/mclash_subscription_service.dart';
 import 'package:mclash/mf/clash_traffic_watcher.dart';
 import 'package:mclash/mf/mclash_current_node.dart';
 import 'package:mclash/mf/mclash_mode_selection.dart';
 import 'package:mclash/mf/mclash_kernel_sync.dart';
+import 'package:mclash/mf/mclash_node.dart';
+import 'package:mclash/mf/mclash_node_country.dart';
 import 'package:mclash/mf/mclash_node_autopick.dart';
 import 'package:mclash/mf/mclash_nodes_store.dart';
 import 'package:mclash/screens/home_mclash_widgets.dart';
 import 'package:mclash/screens/mclash_mode_action.dart';
 import 'package:mclash/screens/mclash_tun_setting.dart';
 import 'package:mclash/screens/mclash_node_picker_sheet.dart';
-import 'package:mclash/screens/theme_define.dart';
-import 'package:mclash/screens/widgets/segmented_elevated_button.dart';
+import 'package:mclash/screens/widgets/mclash_aurora.dart';
 import 'package:flutter/material.dart';
 import 'package:libclash_vpn_service/state.dart';
 import 'package:quick_actions/quick_actions.dart';
@@ -63,7 +63,6 @@ class HomeScreenWidgetPart1 extends StatefulWidget {
 }
 
 class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
-
   static final String _kNoSpeed = "↑ 0 B/s   ↓ 0 B/s";
   static final String _kNoTrafficTotal = "↑ 0 B   ↓ 0 B";
 
@@ -103,6 +102,7 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
   final ValueNotifier<String> _proxyNow = ValueNotifier<String>("");
   Timer? _timerProxyMode;
   int _trafficLogTick = 0;
+
   /// 是否已有一次「读内核当前节点」在飞；[_proxyNowDirty] 表示读完之后要再读一次
   /// （合并并发请求，但**绝不丢弃**用户刚触发的那一次）。
   bool _proxyNowFetching = false;
@@ -234,121 +234,148 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
   @override
   Widget build(BuildContext context) {
     final tcontext = Translations.of(context);
+    final palette = MclashAuroraPalette.of(context);
     final shownState = _pendingState ?? _state;
-    bool connected = shownState == FlutterVpnServiceState.connected;
-    final connecting = shownState == FlutterVpnServiceState.connecting ||
+    final connected = shownState == FlutterVpnServiceState.connected;
+    final connecting =
+        shownState == FlutterVpnServiceState.connecting ||
         shownState == FlutterVpnServiceState.reasserting;
     final disconnecting = shownState == FlutterVpnServiceState.disconnecting;
-    final switchOn = _pendingState == FlutterVpnServiceState.connecting ||
+    final switchOn =
+        _pendingState == FlutterVpnServiceState.connecting ||
         (_pendingState == null && connected);
+    final blocked = MclashAccountService.instance.isBlocked;
+    final busy = connecting || disconnecting;
+    final timer = connected && !busy ? _stateText(context, true) : "";
+    final statusTitle = connecting
+        ? tcontext.meta.connecting
+        : (disconnecting
+              ? tcontext.homeScreen.disconnecting
+              : (connected
+                    ? (timer.isEmpty
+                          ? tcontext.meta.connected
+                          : "${tcontext.meta.connected} $timer")
+                    : tcontext.meta.disconnected));
+    final statusHint = disconnecting
+        ? ""
+        : (connecting
+              ? tcontext.homeScreen.connecting
+              : (connected
+                    ? tcontext.homeScreen.tapToDisconnect
+                    : tcontext.homeScreen.tapToConnect));
 
-    return Card(
-      child: Padding(
-        padding: const EdgeInsets.fromLTRB(20, 0, 20, 0),
-        child: Column(
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            const SizedBox(height: 16),
-            // 整张卡都能点（真机走查：只有最右边 ~60px 的开关能点，点卡片中间没反应）。
-            // 手势与开关完全等效：开→连、关→断；被账号闸门拦住时保持原状。
-            InkWell(
-              key: const ValueKey("home-connect-card-tap"),
-              borderRadius: BorderRadius.circular(12),
-              onTap: MclashAccountService.instance.isBlocked
-                  ? null
-                  : () => _toggleConnection(!switchOn),
-              child: Row(
-              children: [
-                connecting || disconnecting
-                    ? const SizedBox(
-                        width: 14,
-                        height: 14,
-                        child: RepaintBoundary(
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.2,
-                            color: ThemeDefine.kColorGreenBright,
-                          ),
-                        ),
-                      )
-                    : Container(
-                        width: 10,
-                        height: 10,
-                        decoration: BoxDecoration(
-                          color: connected ? Colors.green : Colors.grey,
-                          shape: BoxShape.circle,
-                        ),
-                      ),
-                const SizedBox(width: 10),
-                Expanded(
-                  child: Column(
-                    crossAxisAlignment: CrossAxisAlignment.start,
-                    children: [
-                      Text(
-                        _stateText(context, connected),
-                        style: const TextStyle(
-                          fontSize: 20,
-                          fontWeight: ThemeConfig.kFontWeightTitle,
-                        ),
-                      ),
-                      Text(
-                        connecting
-                            ? t.homeScreen.connecting
-                            : (disconnecting
-                                  ? t.homeScreen.disconnecting
-                                  : (connected ? t.homeScreen.tapToDisconnect : t.homeScreen.tapToConnect)),
-                        style: const TextStyle(
-                          fontSize: 12,
-                          color: ThemeDefine.kColorGrey,
-                        ),
-                      ),
-                    ],
-                  ),
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Center(
+          child: MclashAuroraOrb(
+            connected: connected,
+            busy: busy,
+            enabled: !blocked,
+            tapKey: const ValueKey('home-connect-card-tap'),
+            semanticLabel: statusHint.isEmpty ? statusTitle : statusHint,
+            onTap: () => _toggleConnection(!switchOn),
+          ),
+        ),
+        const SizedBox(height: 2),
+        Center(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Text(
+                statusTitle,
+                textAlign: TextAlign.center,
+                style: TextStyle(
+                  fontSize: 22,
+                  height: 1.15,
+                  fontWeight: FontWeight.w700,
+                  letterSpacing: -0.4,
+                  color: connected ? palette.accent : palette.ink,
                 ),
-
-                Transform.scale(
-                  scale: 1.15,
-                  child: Switch.adaptive(
-                    value: switchOn,
-                    activeThumbColor: Colors.white,
-                    activeTrackColor: ThemeDefine.kColorGreenBright,
-                    onChanged: MclashAccountService.instance.isBlocked
-                        ? null
-                        : (bool value) => _toggleConnection(value),
-                  ),
+              ),
+              if (statusHint.isNotEmpty) ...[
+                const SizedBox(height: 4),
+                Text(
+                  statusHint,
+                  textAlign: TextAlign.center,
+                  style: TextStyle(fontSize: 12, color: palette.inkMuted),
                 ),
               ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            const SystemProxyWarningBar(),
-            InkWell(
-              key: const ValueKey("home-node-row"),
-              borderRadius: BorderRadius.circular(10),
-              onTap: () => showMclashNodePickerSheet(
-                context,
-                // 传**原始节点名**（不是 _proxyNow 那个带 "(120 ms)" 的显示串），
-                // 否则弹层里永远匹配不上当前节点，看不到"当前选中"标志。
-                current: MclashNodesStore.instance.selectedNodeName,
-              ),
-              child: Container(
+            ],
+          ),
+        ),
+        const SizedBox(height: 12),
+        _buildNodeRow(context, palette),
+        const SizedBox(height: 10),
+        const SystemProxyWarningBar(),
+        if (connected) _buildAutoPickNote(context, palette),
+        const SizedBox(height: 10),
+        _buildModeCard(context, palette, tcontext),
+      ],
+    );
+  }
+
+  Widget _buildNodeRow(BuildContext context, MclashAuroraPalette palette) {
+    final t = Translations.of(context);
+    return AnimatedBuilder(
+      animation: Listenable.merge([_proxyNow, MclashNodesStore.instance]),
+      builder: (context, _) {
+        final store = MclashNodesStore.instance;
+        final selected = store.selectedNodeName.trim();
+        final proxyNow = _proxyNow.value.trim();
+        // 直连模式没有"当前节点"：内核会清掉当前节点、但 store 的
+        // selectedNodeName 会回退到固定节点；显示时必须优先认 "DIRECT"，
+        // 否则会显示一个其实没在用的节点。
+        final direct = selected == "DIRECT" || proxyNow == "DIRECT";
+        final rawName = direct
+            ? "DIRECT"
+            : (selected.isNotEmpty ? selected : proxyNow);
+        final node = direct ? null : _findNode(rawName);
+        final isTesting = node != null && store.isNodeInFlight(node.name);
+        final String flag;
+        if (node != null) {
+          flag = node.flag;
+        } else {
+          final code = direct || rawName.isEmpty
+              ? null
+              : MclashNodeCountry.codeOf(rawName);
+          flag = code == null ? "🌐" : MclashNodeCountry.flagFor(code);
+        }
+        final nameText = rawName.isEmpty || direct
+            ? (direct ? t.meta.direct : t.homeScreen.noNodeSelected)
+            : rawName;
+        final latency = node != null && node.latencyUsable
+            ? "${node.latencyMs} ms"
+            : null;
+
+        return Row(
+          crossAxisAlignment: CrossAxisAlignment.center,
+          children: [
+            Expanded(
+              child: MclashAuroraCard(
+                key: const ValueKey('home-node-row'),
                 padding: const EdgeInsets.fromLTRB(12, 8, 10, 8),
-                decoration: BoxDecoration(
-                  color: ThemeDefine.kColorBlue.withValues(alpha: 0.06),
-                  border: Border.all(
-                    color: ThemeDefine.kColorBlue.withValues(alpha: 0.35),
-                  ),
-                  borderRadius: BorderRadius.circular(10),
+                radius: 22,
+                onTap: () => showMclashNodePickerSheet(
+                  context,
+                  current: store.selectedNodeName,
                 ),
                 child: Row(
                   children: [
-                    Icon(
-                      Icons.dns_outlined,
-                      size: 18,
-                      color: connected
-                          ? ThemeDefine.kColorBlue
-                          : ThemeDefine.kColorGrey,
+                    Container(
+                      width: 34,
+                      height: 34,
+                      decoration: BoxDecoration(
+                        color: palette.accentTint,
+                        borderRadius: BorderRadius.circular(12),
+                      ),
+                      child: Icon(
+                        Icons.dns_outlined,
+                        size: 17,
+                        color: palette.accent,
+                      ),
                     ),
-                    const SizedBox(width: 10),
+                    const SizedBox(width: 8),
                     Expanded(
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -357,48 +384,77 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
                           Text(
                             t.homeScreen.currentNode,
                             style: TextStyle(
-                              fontSize: 11,
-                              color: ThemeDefine.kColorGrey,
+                              fontSize: 10.5,
+                              color: palette.inkMuted,
+                              height: 1.2,
                             ),
                           ),
-                          const SizedBox(height: 2),
-                          ValueListenableBuilder<String>(
-                            valueListenable: _proxyNow,
-                            builder: (context, value, _) => Text(
-                              value.isEmpty ? t.homeScreen.noNodeSelected : value,
-                              maxLines: 1,
-                              overflow: TextOverflow.ellipsis,
-                              style: const TextStyle(
-                                fontSize: 14,
-                                fontWeight: ThemeConfig.kFontWeightListItem,
+                          const SizedBox(height: 3),
+                          Row(
+                            children: [
+                              Text(
+                                flag,
+                                style: const TextStyle(
+                                  fontSize: 15,
+                                  height: 1.1,
+                                ),
                               ),
-                            ),
+                              const SizedBox(width: 6),
+                              Expanded(
+                                child: Text(
+                                  nameText,
+                                  maxLines: 1,
+                                  overflow: TextOverflow.ellipsis,
+                                  style: TextStyle(
+                                    fontSize: 14,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.ink,
+                                    height: 1.2,
+                                  ),
+                                ),
+                              ),
+                              if (latency != null) ...[
+                                const SizedBox(width: 6),
+                                Text(
+                                  latency,
+                                  style: TextStyle(
+                                    fontSize: 11,
+                                    fontWeight: FontWeight.w600,
+                                    color: palette.success,
+                                  ),
+                                ),
+                              ],
+                            ],
                           ),
                         ],
                       ),
                     ),
                     const SizedBox(width: 8),
                     Container(
-                      key: const ValueKey("home-node-switch-button"),
+                      key: const ValueKey('home-node-switch-button'),
                       padding: const EdgeInsets.symmetric(
-                        horizontal: 10,
-                        vertical: 6,
+                        horizontal: 8,
+                        vertical: 5,
                       ),
                       decoration: BoxDecoration(
-                        color: ThemeDefine.kColorBlue,
-                        borderRadius: BorderRadius.circular(14),
+                        color: palette.accentTint,
+                        borderRadius: BorderRadius.circular(999),
                       ),
                       child: Row(
                         mainAxisSize: MainAxisSize.min,
                         children: [
-                          const Icon(Icons.swap_horiz, size: 14, color: Colors.white),
-                          const SizedBox(width: 4),
+                          Icon(
+                            Icons.swap_horiz,
+                            size: 14,
+                            color: palette.accent,
+                          ),
+                          const SizedBox(width: 3),
                           Text(
                             t.homeScreen.switchAction,
                             style: TextStyle(
-                              fontSize: 12,
-                              color: Colors.white,
-                              fontWeight: FontWeight.w500,
+                              fontSize: 11,
+                              fontWeight: FontWeight.w600,
+                              color: palette.accent,
                             ),
                           ),
                         ],
@@ -408,160 +464,191 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
                 ),
               ),
             ),
-            const SizedBox(height: 4),
+            const SizedBox(width: 10),
+            MclashAuroraIconButton(
+              key: const ValueKey('home-node-ping-button'),
+              icon: Icons.bolt_rounded,
+              tooltip: t.meta.latencyTest,
+              size: 42,
+              loading: isTesting,
+              onTap: node == null
+                  ? null
+                  : () => unawaited(_testCurrentNode(node)),
+            ),
+          ],
+        );
+      },
+    );
+  }
 
-            if (connected)
-              AnimatedBuilder(
-                animation: MclashNodesStore.instance,
-                builder: (context, _) {
-                  final note = MclashNodesStore.instance.autoPickNote;
-                  if (note.isEmpty) {
-                    return const SizedBox.shrink();
-                  }
-                  return Padding(
-                    padding: const EdgeInsets.only(top: 6),
-                    child: Row(
-                      children: [
-                        const Icon(
-                          Icons.auto_awesome,
-                          size: 14,
-                          color: ThemeDefine.kColorBlue,
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            note,
-                            maxLines: 2,
-                            overflow: TextOverflow.ellipsis,
-                            style: const TextStyle(
-                              fontSize: 12,
-                              color: ThemeDefine.kColorBlue,
-                            ),
-                          ),
-                        ),
-                      ],
-                    ),
-                  );
-                },
-              ),
-            if (connected) ...[
-              const SizedBox(height: 12),
+  MclashNode? _findNode(String name) {
+    if (name.isEmpty) {
+      return null;
+    }
+    for (final n in MclashNodesStore.instance.nodes) {
+      if (n.name == name) {
+        return n;
+      }
+    }
+    return null;
+  }
 
-              ValueListenableBuilder<String>(
-                valueListenable: _trafficSpeed,
-                builder: (context, v, _) => _trafficLine(t.homeScreen.realtimeSpeed, v),
+  Future<void> _testCurrentNode(MclashNode node) async {
+    await MclashNodesStore.instance.testOne(node);
+  }
+
+  Widget _buildAutoPickNote(BuildContext context, MclashAuroraPalette palette) {
+    return AnimatedBuilder(
+      animation: MclashNodesStore.instance,
+      builder: (context, _) {
+        final note = MclashNodesStore.instance.autoPickNote;
+        if (note.isEmpty) {
+          return const SizedBox.shrink();
+        }
+        return Padding(
+          padding: const EdgeInsets.only(top: 10),
+          child: Row(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Padding(
+                padding: const EdgeInsets.only(top: 1),
+                child: Icon(
+                  Icons.auto_awesome_rounded,
+                  size: 14,
+                  color: palette.accent,
+                ),
               ),
-              const SizedBox(height: 4),
-              ValueListenableBuilder<String>(
-                valueListenable: _trafficTotal,
-                builder: (context, v, _) => _trafficLine(t.homeScreen.totalTraffic, v),
+              const SizedBox(width: 6),
+              Expanded(
+                child: Text(
+                  note,
+                  maxLines: 2,
+                  overflow: TextOverflow.ellipsis,
+                  style: TextStyle(fontSize: 12, color: palette.accent),
+                ),
               ),
             ],
-            const Divider(height: 22, thickness: 0.3),
-            SegmentedElevatedButton(
-              key: ValueKey('home-mode-${_homeSegmentIndex()}-$_modeApplying'),
-              segments: [
-                SegemntedElevatedButtonItem(
-                  value: ClashConfigsMode.rule.index,
-                  text: tcontext.meta.rule,
-                ),
-                SegemntedElevatedButtonItem(
-                  value: ClashConfigsMode.global.index,
-                  text: tcontext.meta.global,
-                ),
-                // 第三段「TUN」只在桌面端显示。
-                //
-                // Android 的联网本身就是通过 VpnService 建 TUN（`need_tun: true`、
-                // `tunEnabledByUser()` 恒为 true），TUN 是**强制且唯一**的数据通路，
-                // 没有「关掉 TUN 用系统代理」这种模式 —— 所以 Android 只有
-                // 「规则 / 全局」两种模式，多出来的 TUN 段只会让用户以为能关。
-                if (!Platform.isAndroid)
-                  const SegemntedElevatedButtonItem(value: 2, text: "TUN"),
-              ],
-              selected: _homeSegmentIndex(),
-              padding: const EdgeInsets.fromLTRB(0, 3, 0, 3),
-              onPressed: (int value) async {
-                if (_modeApplying) return;
-                setState(() => _modeApplying = true);
-                try {
-                if (value == 2) {
-                  final tunOn = SettingManager.getConfig().tunEnabled;
-                  // 开 TUN 前若还停在「直连」，先回到规则模式：直连 + TUN
-                  // 会让内核不起代理，用户会以为 TUN 没生效。
-                  if (!tunOn &&
-                      ClashSettingManager.getConfigsMode() ==
-                          ClashConfigsMode.direct) {
-                    final error = await mclashSetMode(ClashConfigsMode.rule);
-                    if (!context.mounted) return;
-                    if (error != null) {
-                      await DialogUtils.showAlertDialog(context, error.message);
-                      return;
-                    }
-                  }
-                  await MclashTunSetting.apply(
-                    context,
-                    tunOn
-                        ? SettingConfig.kTunModeOff
-                        : SettingConfig.kTunModeForce,
-                  );
-                  _updateProxyNow();
-                  return;
-                }
-                ClashConfigsMode type = ClashConfigsMode.values[value];
-                // 「规则 / 全局」是**代理模式**（走系统代理），与 TUN 互斥。
-                // 旧实现只热切内核 mode、不碰 tunMode，于是开过一次 TUN 后
-                // 再点「规则」「全局」，TUN 仍然接管全部流量 —— 用户看到的就是
-                // 「三个模式全是 TUN」。这里先把 TUN 落成 off，切完模式再重启
-                // 一次内核让配置生效（只有重启才会移除 tun inbound）。
-                final previousTunMode = SettingManager.getConfig().tunMode;
-                final tunWasOn = SettingManager.getConfig().tunEnabled;
-                if (tunWasOn) {
-                  SettingManager.getConfig().tunMode = SettingConfig.kTunModeOff;
-                  SettingManager.save();
-                  Log.i(
-                    "主页模式切换：TUN 已开启 → 先关闭 TUN 再切到 ${type.name}",
-                  );
-                }
-                var error = await mclashSetMode(type);
-                if (tunWasOn) {
-                  final started = await VPNService.getStarted();
-                  if (started) {
-                    final rerr = await VPNService.restart(
-                      const Duration(seconds: 60),
-                    );
-                    if (rerr != null) {
-                      if (SettingManager.getConfig().tunMode ==
-                          SettingConfig.kTunModeOff) {
-                        SettingManager.getConfig().tunMode = previousTunMode;
-                        SettingManager.save();
-                      }
-                      error ??= rerr;
-                    }
-                  }
-                }
-                if (!context.mounted) {
-                  return;
-                }
-                if (error != null) {
-                  DialogUtils.showAlertDialog(
-                    context,
-                    error.message,
-                    withVersion: true,
-                  );
-                  return;
-                }
-                _updateProxyNow();
-                } finally {
-                  _modeApplying = false;
-                  if (mounted) setState(() {});
-                }
-              },
+          ),
+        );
+      },
+    );
+  }
+
+  Widget _buildModeCard(
+    BuildContext context,
+    MclashAuroraPalette palette,
+    Translations t,
+  ) {
+    final options = <MclashAuroraModeOption>[
+      MclashAuroraModeOption(
+        value: ClashConfigsMode.rule.index,
+        label: t.meta.rule,
+      ),
+      MclashAuroraModeOption(
+        value: ClashConfigsMode.global.index,
+        label: t.meta.global,
+      ),
+      if (!Platform.isAndroid)
+        const MclashAuroraModeOption(value: 2, label: "TUN"),
+    ];
+    return MclashAuroraCard(
+      padding: const EdgeInsets.all(8),
+      radius: 22,
+      child: Row(
+        children: [
+          Container(
+            width: 34,
+            height: 34,
+            decoration: BoxDecoration(
+              color: palette.accentTint,
+              borderRadius: BorderRadius.circular(12),
             ),
-            const SizedBox(height: 12),
-          ],
-        ),
+            child: Icon(
+              Icons.call_split_rounded,
+              size: 17,
+              color: palette.accent,
+            ),
+          ),
+          const SizedBox(width: 8),
+          Expanded(
+            child: MclashAuroraModeSelector(
+              key: ValueKey('home-mode-${_homeSegmentIndex()}-$_modeApplying'),
+              options: options,
+              selectedValue: _homeSegmentIndex(),
+              enabled: !_modeApplying,
+              onChanged: _applyModeSegment,
+            ),
+          ),
+        ],
       ),
     );
+  }
+
+  /// Applies a routing-mode segment (规则 / 全局 / TUN).
+  Future<void> _applyModeSegment(int value) async {
+    if (_modeApplying) return;
+    setState(() => _modeApplying = true);
+    try {
+      if (value == 2) {
+        final tunOn = SettingManager.getConfig().tunEnabled;
+        // 开 TUN 前若还停在「直连」，先回到规则模式：直连 + TUN
+        // 会让内核不起代理，用户会以为 TUN 没生效。
+        if (!tunOn &&
+            ClashSettingManager.getConfigsMode() == ClashConfigsMode.direct) {
+          final error = await mclashSetMode(ClashConfigsMode.rule);
+          if (!mounted) return;
+          if (error != null) {
+            await DialogUtils.showAlertDialog(context, error.message);
+            return;
+          }
+        }
+        await MclashTunSetting.apply(
+          context,
+          tunOn ? SettingConfig.kTunModeOff : SettingConfig.kTunModeForce,
+        );
+        _updateProxyNow();
+        return;
+      }
+      final type = ClashConfigsMode.values[value];
+      // 「规则 / 全局」是**代理模式**（走系统代理），与 TUN 互斥。
+      // 旧实现只热切内核 mode、不碰 tunMode，于是开过一次 TUN 后
+      // 再点「规则」「全局」，TUN 仍然接管全部流量 —— 用户看到的就是
+      // 「三个模式全是 TUN」。这里先把 TUN 落成 off，切完模式再重启
+      // 一次内核让配置生效（只有重启才会移除 tun inbound）。
+      final previousTunMode = SettingManager.getConfig().tunMode;
+      final tunWasOn = SettingManager.getConfig().tunEnabled;
+      if (tunWasOn) {
+        SettingManager.getConfig().tunMode = SettingConfig.kTunModeOff;
+        SettingManager.save();
+        Log.i("主页模式切换：TUN 已开启 → 先关闭 TUN 再切到 ${type.name}");
+      }
+      var error = await mclashSetMode(type);
+      if (tunWasOn) {
+        final started = await VPNService.getStarted();
+        if (started) {
+          final rerr = await VPNService.restart(const Duration(seconds: 60));
+          if (rerr != null) {
+            if (SettingManager.getConfig().tunMode ==
+                SettingConfig.kTunModeOff) {
+              SettingManager.getConfig().tunMode = previousTunMode;
+              SettingManager.save();
+            }
+            error ??= rerr;
+          }
+        }
+      }
+      if (!mounted) {
+        return;
+      }
+      if (error != null) {
+        DialogUtils.showAlertDialog(context, error.message, withVersion: true);
+        return;
+      }
+      _updateProxyNow();
+    } finally {
+      _modeApplying = false;
+      if (mounted) setState(() {});
+    }
   }
 
   /// 主页三段式的高亮项：TUN 开启时高亮第三段，否则按内核分流模式。
@@ -600,29 +687,7 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
     return DateTime.now().difference(start).inSeconds;
   }
 
-  Widget _trafficLine(String label, String value) {
-    return Row(
-      children: [
-        Text(
-          label,
-          style: const TextStyle(fontSize: 12, color: ThemeDefine.kColorGrey),
-        ),
-        const SizedBox(width: 10),
-        Expanded(
-          child: Text(
-            value.isEmpty ? "-" : value,
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis,
-            textAlign: TextAlign.right,
-            style: const TextStyle(fontSize: 13),
-          ),
-        ),
-      ],
-    );
-  }
-
   Future<void> _onInitAllFinish() async {
-
     MclashNodesStore.instance.onNodeSwitched = _updateProxyNow;
     VpnActionHandler.vpnConnect = _vpnConnect;
     VpnActionHandler.vpnDisconnect = _vpnDisconnect;
@@ -695,10 +760,13 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
         return false;
       }
       setState(() {});
-      for (var i = 0;
-          i < 10 && result?.status == MclashSubSyncStatus.ok &&
-              ProfileManager.getCurrent() == null;
-          i++) {
+      for (
+        var i = 0;
+        i < 10 &&
+            result?.status == MclashSubSyncStatus.ok &&
+            ProfileManager.getCurrent() == null;
+        i++
+      ) {
         await Future<void>.delayed(const Duration(milliseconds: 200));
       }
       if (!mounted) {
@@ -710,8 +778,9 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
           MclashSubSyncStatus.noSubscription => t.homeScreen.noPlan,
           MclashSubSyncStatus.notLoggedIn => t.homeScreen.loginExpired,
           MclashSubSyncStatus.skipped => t.homeScreen.syncingWait,
-          MclashSubSyncStatus.failed =>
-            t.homeScreen.syncFailedNetwork(message: result?.message ?? ""),
+          MclashSubSyncStatus.failed => t.homeScreen.syncFailedNetwork(
+            message: result?.message ?? "",
+          ),
           null => t.homeScreen.syncFailed,
         };
         await DialogUtils.showAlertDialog(context, msg, withVersion: true);
@@ -1165,9 +1234,7 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
           now.difference(_lastKernelStateMissLog!) >
               const Duration(seconds: 60)) {
         _lastKernelStateMissLog = now;
-        Log.i(
-          "首页当前节点：内核暂时读不到，沿用本地记录（${result.error?.message ?? "无数据"}）",
-        );
+        Log.i("首页当前节点：内核暂时读不到，沿用本地记录（${result.error?.message ?? "无数据"}）");
       }
       _showNodeFromLocal();
       return;
@@ -1202,12 +1269,10 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
     if (name.isEmpty) {
       return;
     }
-    _proxyNow.value = formatCurrentProxyName(
-      [name],
-      delayMs: MclashNodesStore.instance.latencyByName()[name],
-    );
+    _proxyNow.value = formatCurrentProxyName([
+      name,
+    ], delayMs: MclashNodesStore.instance.latencyByName()[name]);
   }
-
 }
 
 /// 系统代理告警条。

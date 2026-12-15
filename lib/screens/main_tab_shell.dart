@@ -1,4 +1,3 @@
-
 library;
 
 import 'dart:io';
@@ -9,8 +8,8 @@ import 'package:mclash/screens/home_screen.dart';
 import 'package:mclash/screens/mclash_nodes_list_screen.dart';
 import 'package:mclash/screens/mclash_plan_screen.dart';
 import 'package:mclash/screens/mclash_profile_screen.dart';
-import 'package:mclash/screens/theme_define.dart';
 import 'package:mclash/screens/widgets/framework.dart';
+import 'package:mclash/screens/widgets/mclash_aurora.dart';
 import 'package:mclash/app/utils/move_to_background_utils.dart';
 import 'package:mclash/app/utils/log.dart';
 
@@ -28,23 +27,23 @@ class MainNavEntry {
 
 final List<MainNavEntry> mainNavEntries = [
   MainNavEntry(
-    icon: Icons.home_outlined,
-    activeIcon: Icons.home,
-    labelBuilder: (t) => t.meta.tabHome,
+    icon: Icons.power_settings_new_rounded,
+    activeIcon: Icons.power_settings_new_rounded,
+    labelBuilder: (t) => t.meta.connect,
   ),
   MainNavEntry(
     icon: Icons.dns_outlined,
-    activeIcon: Icons.dns,
+    activeIcon: Icons.dns_rounded,
     labelBuilder: (t) => t.meta.tabNodes,
   ),
   MainNavEntry(
-    icon: Icons.shopping_cart_outlined,
-    activeIcon: Icons.shopping_cart,
+    icon: Icons.workspace_premium_outlined,
+    activeIcon: Icons.workspace_premium_rounded,
     labelBuilder: (t) => t.meta.tabPlans,
   ),
   MainNavEntry(
-    icon: Icons.person_outline,
-    activeIcon: Icons.person,
+    icon: Icons.person_outline_rounded,
+    activeIcon: Icons.person_rounded,
     labelBuilder: (t) => t.meta.tabMe,
   ),
 ];
@@ -153,7 +152,6 @@ class _MainTabShellState extends State<MainTabShell> {
       return;
     }
     if (index == _index) {
-
       _navKeys[index].currentState?.popUntil((r) => r.isFirst);
       return;
     }
@@ -240,8 +238,10 @@ class _MainTabShellState extends State<MainTabShell> {
               visible: i == _index,
               child: Navigator(
                 key: _navKeys[i],
-                onGenerateRoute: (settings) =>
-                    MaterialPageRoute(builder: (_) => _roots[i], settings: settings),
+                onGenerateRoute: (settings) => MaterialPageRoute(
+                  builder: (_) => _roots[i],
+                  settings: settings,
+                ),
               ),
             ),
           ),
@@ -251,35 +251,46 @@ class _MainTabShellState extends State<MainTabShell> {
 
   Widget _buildBottomNav() {
     final t = Translations.of(context);
-    final theme = Theme.of(context);
-
-    return Builder(
-      builder: (context) => Container(
-        decoration: BoxDecoration(color: theme.colorScheme.surface),
-        child: SafeArea(
-          top: false,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              const Divider(height: 1, thickness: 0.3),
-              SizedBox(
-                height: 56,
-                child: Row(
-                  children: [
-                    for (var i = 0; i < mainNavEntries.length; i++)
-                      Expanded(
-                        child: _NavItem(
-                          entry: mainNavEntries[i],
-                          label: mainNavEntries[i].labelBuilder(t),
-                          selected: i == _index,
-                          iconSize: 24,
-                          onTap: () => _onTabRequested(i),
-                        ),
-                      ),
-                  ],
-                ),
+    final p = MclashAuroraPalette.of(context);
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 10),
+      child: SafeArea(
+        top: false,
+        child: Container(
+          padding: const EdgeInsets.all(6),
+          decoration: BoxDecoration(
+            color: p.surface,
+            borderRadius: BorderRadius.circular(28),
+            border: Border.all(color: p.hairline),
+            boxShadow: [
+              BoxShadow(
+                color: p.shadow.withValues(alpha: p.dark ? 0.45 : 0.12),
+                blurRadius: 26,
+                offset: const Offset(0, 12),
+                spreadRadius: -10,
               ),
             ],
+          ),
+          child: SizedBox(
+            height: 58,
+            child: Row(
+              children: [
+                for (var i = 0; i < mainNavEntries.length; i++)
+                  Expanded(
+                    child: Padding(
+                      padding: const EdgeInsets.symmetric(horizontal: 2),
+                      child: _NavItem(
+                        entry: mainNavEntries[i],
+                        label: mainNavEntries[i].labelBuilder(t),
+                        selected: i == _index,
+                        iconSize: 22,
+                        height: 58,
+                        onTap: () => _onTabRequested(i),
+                      ),
+                    ),
+                  ),
+              ],
+            ),
           ),
         ),
       ),
@@ -288,31 +299,30 @@ class _MainTabShellState extends State<MainTabShell> {
 
   Widget _buildRail() {
     final t = Translations.of(context);
-    final theme = Theme.of(context);
-    return Builder(
-      builder: (context) => Container(
-        width: 88,
-        decoration: BoxDecoration(color: theme.colorScheme.surface),
-        child: Row(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
+    final p = MclashAuroraPalette.of(context);
+    return Container(
+      width: 92,
+      decoration: BoxDecoration(
+        color: p.surface,
+        border: Border(right: BorderSide(color: p.hairline)),
+      ),
+      child: SafeArea(
+        right: false,
+        child: Column(
           children: [
-            Expanded(
-              child: Column(
-                children: [
-                  const SizedBox(height: 8),
-                  for (var i = 0; i < mainNavEntries.length; i++)
-                    _NavItem(
-                      entry: mainNavEntries[i],
-                      label: mainNavEntries[i].labelBuilder(t),
-                      selected: i == _index,
-                      iconSize: 26,
-                      height: 56,
-                      onTap: () => _onTabRequested(i),
-                    ),
-                ],
+            const SizedBox(height: 10),
+            for (var i = 0; i < mainNavEntries.length; i++)
+              Padding(
+                padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                child: _NavItem(
+                  entry: mainNavEntries[i],
+                  label: mainNavEntries[i].labelBuilder(t),
+                  selected: i == _index,
+                  iconSize: 24,
+                  height: 56,
+                  onTap: () => _onTabRequested(i),
+                ),
               ),
-            ),
-            const VerticalDivider(width: 1, thickness: 0.3),
           ],
         ),
       ),
@@ -339,36 +349,51 @@ class _NavItem extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final color = selected
-        ? ThemeDefine.kColorBlue
-        : theme.colorScheme.onSurfaceVariant;
-
-
-
+    final p = MclashAuroraPalette.of(context);
+    final color = selected ? p.accent : p.inkMuted;
     final content = Column(
       mainAxisAlignment: MainAxisAlignment.center,
       mainAxisSize: MainAxisSize.min,
       children: [
-        Icon(selected ? entry.activeIcon : entry.icon, size: iconSize, color: color),
-        const SizedBox(height: 3),
+        Icon(
+          selected ? entry.activeIcon : entry.icon,
+          size: iconSize,
+          color: color,
+        ),
+        const SizedBox(height: 2),
         Text(
           label,
           maxLines: 1,
           overflow: TextOverflow.ellipsis,
-          style: TextStyle(fontSize: 12, color: color),
+          style: TextStyle(
+            fontSize: 10.5,
+            fontWeight: selected ? FontWeight.w600 : FontWeight.w500,
+            color: color,
+          ),
         ),
       ],
     );
 
-    return InkWell(
-      onTap: onTap,
-      child: height == null
-          ? content
-          : SizedBox(height: height, width: double.infinity, child: content),
+    final shape = BorderRadius.circular(22);
+    return Semantics(
+      button: true,
+      selected: selected,
+      child: Material(
+        color: selected ? p.accentTint : Colors.transparent,
+        borderRadius: shape,
+        clipBehavior: Clip.antiAlias,
+        child: InkWell(
+          onTap: onTap,
+          borderRadius: shape,
+          child: SizedBox(
+            width: double.infinity,
+            height: height,
+            child: content,
+          ),
+        ),
+      ),
     );
   }
 }
-
 
 bool get isWideScreenPlatform => Platform.isWindows || Platform.isMacOS;
