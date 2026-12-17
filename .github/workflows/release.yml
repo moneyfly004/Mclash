@@ -677,8 +677,15 @@ jobs:
   auto-retry:
     name: 自动补跑失败/取消的 job（最多 2 次）
     # 全部成功时**直接跳过**（不跑、不占时间、不显示成红色）；
-    # 只有存在失败/取消才进来补跑。failure()/cancelled() 检查的是 needs 里的依赖。
-    if: always() && github.run_attempt < 3 && (failure() || cancelled())
+    # 只有存在失败/取消才进来补跑。failure()/cancelled() 不足以覆盖
+    # 「某个 job 被取消（例如 macOS runner 排队超时）」的情况：这时 workflow
+    # 本身没有 cancel，failure() 也是 false。显式检查 needs.*.result。
+    if: >-
+      always() && github.run_attempt < 3 &&
+      (failure() || cancelled() ||
+       contains(needs.*.result, 'failure') ||
+       contains(needs.*.result, 'cancelled') ||
+       contains(needs.*.result, 'timed_out'))
     needs: [android, windows, macos-arm64, macos-x64, macos-universal, release]
     runs-on: ubuntu-latest
     timeout-minutes: 10
