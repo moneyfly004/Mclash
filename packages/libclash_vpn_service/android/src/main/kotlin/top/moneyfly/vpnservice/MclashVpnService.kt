@@ -531,6 +531,7 @@ class MclashVpnService : VpnService() {
 
         var fd = 0
         var heldFds: List<ParcelFileDescriptor> = emptyList()
+        var originalTunPfd: ParcelFileDescriptor? = null
         val fdToAvoid = lastKernelTunFd
         try {
             if (needTun) {
@@ -538,23 +539,51 @@ class MclashVpnService : VpnService() {
                 // number. ACTION_RESTART already stopped it in stopBox(); a
                 // plain ACTION_START may still be running and was stopped above.
                 heldFds = holdFdNumber(fdToAvoid)
-                try {
-                    fd = establishTun(ipv6)
+                val tunPfd = try {
+                    establishTun(ipv6)
                 } catch (e: Exception) {
                     lastStartError = "建立 TUN 失败：${e.message}"
                     setState("disconnected")
                     return
                 }
-                if (fd <= 0) {
+                if (tunPfd == null) {
                     lastStartError =
                             "建立 TUN 失败：未获得 VPN 授权或已被其它 VPN 占用。\n" +
                                     "请重新连接并在系统弹窗中点击「允许」；若已安装其它 VPN 应用，请先断开它。"
-                    Log.w(TAG, "establishTun returned fd=$fd (no vpn permission or occupied)")
+                    Log.w(TAG, "establishTun returned null (no vpn permission or occupied)")
+                    setState("disconnected")
+                    return
+                }
+
+                // Belt-and-braces: another thread can briefly take and release
+                // the old fd number after our hold loop ends, so establish() can
+                // still return it. Duplicate the new TUN fd in that case and pass
+                // the duplicate to mihomo; the original stays open until the
+                // kernel has started, then gets closed. This guarantees the
+                // kernel never sees the LastTunConf fd number again.
+                var kernelPfd = tunPfd
+                if (fdToAvoid > 0 && kernelPfd.fd == fdToAvoid) {
+                    try {
+                        val dup = kernelPfd.dup()
+                        originalTunPfd = tunPfd
+                        kernelPfd = dup
+                        Log.i(TAG, "fd-guard: dup ${tunPfd.fd} -> ${dup.fd} to avoid LastTunConf collision")
+                    } catch (e: Exception) {
+                        originalTunPfd = tunPfd
+                        lastStartError = "TUN 文件描述符冲突，无法安全启动内核：${e.message}"
+                        Log.w(TAG, "fd-guard: dup failed: ${e.message}")
+                        setState("disconnected")
+                        return
+                    }
+                }
+                fd = kernelPfd.detachFd()
+                if (fd <= 0) {
+                    lastStartError = "建立 TUN 失败：无法接管 VPN 文件描述符。"
                     setState("disconnected")
                     return
                 }
                 if (fdToAvoid > 0) {
-                    Log.i(TAG, "fd-guard: previous=$fdToAvoid new=$fd held=${heldFds.size}")
+                    Log.i(TAG, "fd-guard: previous=$fdToAvoid new=$fd held=${heldFds.size} dup=${originalTunPfd != null}")
                 }
             }
 
@@ -577,6 +606,11 @@ class MclashVpnService : VpnService() {
                 setState("disconnected")
             }
         } finally {
+            originalTunPfd?.let {
+                try {
+                    it.close()
+                } catch (_: Exception) {}
+            }
             for (p in heldFds) {
                 try {
                     p.close()
@@ -586,7 +620,7 @@ class MclashVpnService : VpnService() {
     }
 
     
-    private fun establishTun(ipv6: Boolean): Int {
+    private fun establishTun(ipv6: Boolean): ParcelFileDescriptor? {
         val builder =
                 Builder()
                         .setSession("Mclash")
@@ -609,8 +643,7 @@ class MclashVpnService : VpnService() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
             builder.setMetered(false)
         }
-        val pfd: ParcelFileDescriptor = builder.establish() ?: return 0
-        return pfd.detachFd()
+        return builder.establish()
     }
 
     /**

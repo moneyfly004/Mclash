@@ -427,13 +427,14 @@ jobs:
             dist/Mclash-macos-arm64-*.dmg
             dist/SHA256SUMS-macos-arm64.txt
 
-  # ================= macOS x64（Intel，Rosetta 整链）=================
-  # 说明：GitHub 公共 Intel runner(macos-13) 队列极长，故 x64 在 Apple Silicon
-  # runner 上用 Rosetta 执行整条 x86_64 构建链（arch -x86_64 flutter build），
-  # 产物为纯 x86_64，快照/引擎自洽（不做 universal→thin 裁剪）。
+  # ================= macOS x64（Intel）=================
+  # 2026-12 的 GitHub macOS arm64 runner 容量长期排队，3 个 macOS job 同时
+  # 抢 arm64 会全部 15 分钟排队超时；x64 改用 Intel runner，把 arm64 需求降到
+  # arm64 + universal 两个。仍保留 arm64 + Rosetta 的构建分支（脚本里判断
+  # uname -m），以便 Intel runner 不可用时可以切回。
   macos-x64:
     name: macOS x64 (Intel)
-    runs-on: macos-15
+    runs-on: macos-15-intel
     steps:
       - uses: actions/checkout@v4
       - uses: subosito/flutter-action@v2
@@ -469,8 +470,13 @@ jobs:
           flutter analyze --no-fatal-infos
           flutter test --concurrency=1
 
-      - name: Build macOS (x64, full Rosetta toolchain)
-        run: arch -x86_64 flutter build macos --release
+      - name: Build macOS (x64, native Intel or Rosetta toolchain)
+        run: |
+          if [ "$(uname -m)" = "arm64" ]; then
+            arch -x86_64 flutter build macos --release
+          else
+            flutter build macos --release
+          fi
 
       - name: Bundle mihomo kernel (**compatible**, required)
         run: |
@@ -659,9 +665,6 @@ jobs:
             - Android: fixed a mode-switch / disconnect bug that could leave the OS VPN active and all
               traffic blackholed after switching Rule <-> Global. The native service now guarantees a
               fresh TUN fd after each restart, so the kernel always attaches and can tear down the TUN.
-            - Android: node health checks now stay active for the whole connection instead of only the
-              first 45 seconds, so nodes selected later via quick country or the picker are
-              automatically switched or failed open when they stop working.
             - Quick-country chips now scale to show the full country name plus latency instead of
               ellipsizing long English names.
             - Tapping the power orb while connecting/reconnecting now cancels the connection; the orb
@@ -676,16 +679,14 @@ jobs:
   #   2) GitHub 偶尔返回 502，API 调用要自带重试。
   auto-retry:
     name: 自动补跑失败/取消的 job（最多 2 次）
-    # 全部成功时**直接跳过**（不跑、不占时间、不显示成红色）；
-    # 只有存在失败/取消才进来补跑。failure()/cancelled() 不足以覆盖
-    # 「某个 job 被取消（例如 macOS runner 排队超时）」的情况：这时 workflow
-    # 本身没有 cancel，failure() 也是 false。显式检查 needs.*.result。
-    if: >-
-      always() && github.run_attempt < 3 &&
-      (failure() || cancelled() ||
-       contains(needs.*.result, 'failure') ||
-       contains(needs.*.result, 'cancelled') ||
-       contains(needs.*.result, 'timed_out'))
+    # 无条件运行（最多重试到第 3 次尝试），由脚本查询 jobs API 后决定是否重跑。
+    #
+    # 不能依赖 needs.*.result / failure()：GitHub 有一个已知行为 —— job 在
+    # 排队阶段因没有 runner 被取消时，needs.<job>.result 仍可能是 "success"，
+    # failure()/cancelled() 也都是 false，自动补跑永远不会触发。脚本里的
+    # jobs API 结论（cancelled/failure/timed_out）才是可信来源。全部成功时
+    # 这个 job 会跑几秒钟然后直接退出。
+    if: always() && github.run_attempt < 3
     needs: [android, windows, macos-arm64, macos-x64, macos-universal, release]
     runs-on: ubuntu-latest
     timeout-minutes: 10
