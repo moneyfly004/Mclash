@@ -42,6 +42,7 @@ void main() {
   tearDown(() {
     HomeScreenWidgetPart1.debugStartOverride = null;
     HomeScreenWidgetPart1.debugStopOverride = null;
+    HomeScreenWidgetPart1.debugNow = DateTime.now;
     SettingManager.getConfig().tunMode = SettingConfig.kTunModeOff;
     ClashHttpApi.getControlPort = null;
     ClashHttpApi.getSecret = null;
@@ -120,6 +121,63 @@ void main() {
     gate.complete();
     await tester.pump(const Duration(milliseconds: 100));
     await tester.pump(const Duration(milliseconds: 100));
+    expect(find.text("正在断开…"), findsNothing);
+    await finish(tester);
+  });
+
+  testWidgets('连接计时每秒刷新（回归：Connected 00:00 卡住不动）', (tester) async {
+    final start = DateTime(2026, 1, 1, 12);
+    HomeScreenWidgetPart1.debugNow = () => start;
+    await pumpHome(tester);
+
+    for (final cb in List.of(VPNService.onEventStateChanged)) {
+      cb(FlutterVpnServiceState.connected, const {});
+    }
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(
+      find.textContaining("00:00"),
+      findsOneWidget,
+      reason: '刚连上时从 00:00 开始',
+    );
+
+    // 遥测时间往前走 3 秒；ticker 每秒 setState 一次，界面应显示 00:03。
+    HomeScreenWidgetPart1.debugNow = () =>
+        start.add(const Duration(seconds: 3));
+    await tester.pump(const Duration(seconds: 1));
+    await tester.pump();
+    expect(
+      find.textContaining("00:03"),
+      findsOneWidget,
+      reason: '不操作界面时计时也必须继续走，不能等到切节点/刷新才跳',
+    );
+    await finish(tester);
+  });
+
+  testWidgets('正在连接时点球=取消（包括模式切换内部重连）', (tester) async {
+    final stopGate = Completer<void>();
+    HomeScreenWidgetPart1.debugStopOverride = () => stopGate.future;
+    await pumpHome(tester);
+
+    for (final cb in List.of(VPNService.onEventStateChanged)) {
+      cb(FlutterVpnServiceState.connecting, const {});
+    }
+    await tester.pump(const Duration(milliseconds: 50));
+    expect(find.text("正在连接…"), findsOneWidget);
+
+    await tester.tap(connectOrb());
+    await tester.pump();
+    expect(
+      find.text("正在断开…"),
+      findsOneWidget,
+      reason: '正在连接/内部重连时再点球，语义是取消连接，而不是再次发起连接',
+    );
+
+    stopGate.complete();
+    await tester.pump(const Duration(milliseconds: 100));
+    for (final cb in List.of(VPNService.onEventStateChanged)) {
+      cb(FlutterVpnServiceState.disconnected, const {});
+    }
+    await tester.pump(const Duration(milliseconds: 50));
     expect(find.text("正在断开…"), findsNothing);
     await finish(tester);
   });

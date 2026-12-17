@@ -86,6 +86,19 @@ class MclashVpnService : VpnService() {
         @Volatile private var running = false
         @Volatile private var state = "disconnected"
 
+        // mihomo's ReCreateTun() skips creating a TUN listener when the new
+        // config equals LastTunConf, and LC.Tun.Equal() compares the injected
+        // file-descriptor number. Android's VpnService.establish() commonly
+        // returns the same fd number after the previous TUN was closed. On an
+        // atomic mode-switch restart that would leave the new Android VPN
+        // network attached to an fd the kernel never adopts: traffic hangs and
+        // a later stop cannot close it. Track the last successfully adopted
+        // fd and temporarily occupy that number during the next establish(),
+        // guaranteeing a different fd. This is a workaround for the upstream
+        // mihomo ReCreateTun bug; remove once the kernel library resets
+        // LastTunConf on Start.
+        @Volatile private var lastKernelTunFd = 0
+
         
         @Volatile var lastStartError: String? = null
             private set
@@ -517,39 +530,58 @@ class MclashVpnService : VpnService() {
         }
 
         var fd = 0
-        if (needTun) {
-            try {
-                fd = establishTun(ipv6)
-            } catch (e: Exception) {
-                lastStartError = "建立 TUN 失败：${e.message}"
-                setState("disconnected")
-                return
-            }
-            if (fd <= 0) {
-                lastStartError =
-                        "建立 TUN 失败：未获得 VPN 授权或已被其它 VPN 占用。\n" +
-                                "请重新连接并在系统弹窗中点击「允许」；若已安装其它 VPN 应用，请先断开它。"
-                Log.w(TAG, "establishTun returned fd=$fd (no vpn permission or occupied)")
-                setState("disconnected")
-                return
-            }
-        }
-        tunFd = fd
-
+        var heldFds: List<ParcelFileDescriptor> = emptyList()
+        val fdToAvoid = lastKernelTunFd
         try {
-            Log.i(TAG, "starting kernel: fd=$fd home=${home.absolutePath}")
-            Mihomelib.start(home.absolutePath, yamlBytes, fd)
-            running = true
-            setState("connected")
-        } catch (e: Throwable) {
-            lastStartError = "内核启动失败：${e.message}"
-            running = false
-            try {
-                if (fd > 0) {
-                    Mihomelib.stop()
+            if (needTun) {
+                // Stop the previous kernel (if any) before occupying its old fd
+                // number. ACTION_RESTART already stopped it in stopBox(); a
+                // plain ACTION_START may still be running and was stopped above.
+                heldFds = holdFdNumber(fdToAvoid)
+                try {
+                    fd = establishTun(ipv6)
+                } catch (e: Exception) {
+                    lastStartError = "建立 TUN 失败：${e.message}"
+                    setState("disconnected")
+                    return
                 }
-            } catch (_: Exception) {}
-            setState("disconnected")
+                if (fd <= 0) {
+                    lastStartError =
+                            "建立 TUN 失败：未获得 VPN 授权或已被其它 VPN 占用。\n" +
+                                    "请重新连接并在系统弹窗中点击「允许」；若已安装其它 VPN 应用，请先断开它。"
+                    Log.w(TAG, "establishTun returned fd=$fd (no vpn permission or occupied)")
+                    setState("disconnected")
+                    return
+                }
+                if (fdToAvoid > 0) {
+                    Log.i(TAG, "fd-guard: previous=$fdToAvoid new=$fd held=${heldFds.size}")
+                }
+            }
+
+            tunFd = fd
+
+            try {
+                Log.i(TAG, "starting kernel: fd=$fd home=${home.absolutePath}")
+                Mihomelib.start(home.absolutePath, yamlBytes, fd)
+                running = true
+                lastKernelTunFd = fd
+                setState("connected")
+            } catch (e: Throwable) {
+                lastStartError = "内核启动失败：${e.message}"
+                running = false
+                try {
+                    if (fd > 0) {
+                        Mihomelib.stop()
+                    }
+                } catch (_: Exception) {}
+                setState("disconnected")
+            }
+        } finally {
+            for (p in heldFds) {
+                try {
+                    p.close()
+                } catch (_: Exception) {}
+            }
         }
     }
 
@@ -579,6 +611,32 @@ class MclashVpnService : VpnService() {
         }
         val pfd: ParcelFileDescriptor = builder.establish() ?: return 0
         return pfd.detachFd()
+    }
+
+    /**
+     * Hold [fd] open (via /dev/null) so the next VpnService.establish() cannot
+     * receive the same fd number. File descriptors are allocated lowest-free on
+     * Linux, so opening /dev/null repeatedly until we reach [fd] either claims
+     * [fd] or proves it is already occupied by something else; in both cases a
+     * newly established TUN fd is guaranteed to differ. Close the returned
+     * descriptors once the kernel has started (or the start failed).
+     */
+    private fun holdFdNumber(fd: Int): List<ParcelFileDescriptor> {
+        if (fd <= 0) return emptyList()
+        val held = ArrayList<ParcelFileDescriptor>()
+        try {
+            while (true) {
+                val p = ParcelFileDescriptor.open(
+                        File("/dev/null"),
+                        ParcelFileDescriptor.MODE_READ_ONLY
+                )
+                held.add(p)
+                if (p.fd >= fd) return held
+            }
+        } catch (e: Exception) {
+            Log.w(TAG, "holdFdNumber($fd) failed: ${e.message}")
+            return held
+        }
     }
 
     @Synchronized

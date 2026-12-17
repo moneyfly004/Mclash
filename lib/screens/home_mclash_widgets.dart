@@ -310,29 +310,34 @@ class MclashQuickCountries extends StatelessWidget {
             border: Border.all(color: p.hairline),
             borderRadius: BorderRadius.circular(14),
           ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
-            children: [
-              Flexible(
-                child: Text(
+          // The quick-country grid gets only a third of the card width.
+          // English names such as "United States" plus the latency badge used
+          // to ellipsize ("United St..."). Scale the whole flag+name+badge row
+          // down to fit instead, so the full country is always readable.
+          child: FittedBox(
+            fit: BoxFit.scaleDown,
+            alignment: Alignment.center,
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
                   "${MclashNodeCountry.flagFor(code)} $label",
                   maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
                   style: TextStyle(fontSize: 11, color: p.ink),
                 ),
-              ),
-              if (ms != null) ...[
-                const SizedBox(width: 3),
-                Text(
-                  "${ms}ms",
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: ms < 800 ? p.success : p.inkMuted,
+                if (ms != null) ...[
+                  const SizedBox(width: 3),
+                  Text(
+                    "${ms}ms",
+                    style: TextStyle(
+                      fontSize: 10,
+                      fontWeight: FontWeight.w600,
+                      color: ms < 800 ? p.success : p.inkMuted,
+                    ),
                   ),
-                ),
+                ],
               ],
-            ],
+            ),
           ),
         ),
       ),

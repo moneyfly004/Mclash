@@ -2,6 +2,7 @@
 library;
 
 import 'dart:async';
+import 'dart:io';
 
 import 'package:flutter/foundation.dart';
 import 'package:mclash/app/local_services/vpn_service.dart';
@@ -215,11 +216,19 @@ class MclashNodesStore extends ChangeNotifier {
       }
       await _probeTunHealth(epoch, initial: false);
     });
-    Future<void>.delayed(const Duration(seconds: 45), () {
-      if (epoch == _connectEpoch) {
-        _stopTunHealthWatch();
-      }
-    });
+    // Desktop TUN is a deliberate user switch with short-lived startup
+    // probing; Android VpnService stays up for the whole session and users can
+    // switch to an unhealthy node much later (quick-country / picker). Keep
+    // probing on Android for the lifetime of the connection so a blackholed
+    // node is still auto-switched/fail-opened instead of leaving "Connected"
+    // with no traffic.
+    if (!Platform.isAndroid) {
+      Future<void>.delayed(const Duration(seconds: 45), () {
+        if (epoch == _connectEpoch) {
+          _stopTunHealthWatch();
+        }
+      });
+    }
   }
 
   /// 返回 false = 已经不再健康（或已 fail-open 断开）。

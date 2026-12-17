@@ -56,6 +56,11 @@ class HomeScreenWidgetPart1 extends StatefulWidget {
   @visibleForTesting
   static Future<void> Function()? debugStopOverride;
 
+  /// Wall-clock source for the connected timer. Tests can advance this to
+  /// prove the elapsed time label keeps ticking without waiting in real time.
+  @visibleForTesting
+  static DateTime Function() debugNow = DateTime.now;
+
   const HomeScreenWidgetPart1({super.key});
 
   @override
@@ -90,6 +95,7 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
   }
 
   DateTime? _connectedAt;
+  Timer? _timerConnectedTicker;
   Timer? _timerStateChecker;
   Timer? _timerConnectToCore;
   QuickActions? _quickActions;
@@ -140,6 +146,8 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
 
   @override
   void dispose() {
+    _timerConnectedTicker?.cancel();
+    _timerConnectedTicker = null;
     _timerStateChecker?.cancel();
     _timerStateChecker = null;
     _timerConnectToCore?.cancel();
@@ -241,9 +249,13 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
         shownState == FlutterVpnServiceState.connecting ||
         shownState == FlutterVpnServiceState.reasserting;
     final disconnecting = shownState == FlutterVpnServiceState.disconnecting;
+    // While the VPN is connecting/reasserting, tapping the orb means "cancel
+    // this connection". Internal mode-switch restarts have no _pendingState,
+    // so the old expression treated a tap mid-restart as a new connect while
+    // the UI was still busy. While disconnecting the orb is disabled below.
     final switchOn =
         _pendingState == FlutterVpnServiceState.connecting ||
-        (_pendingState == null && connected);
+        (_pendingState == null && (connected || connecting));
     final blocked = MclashAccountService.instance.isBlocked;
     final busy = connecting || disconnecting;
     final timer = connected && !busy ? _stateText(context, true) : "";
@@ -271,7 +283,7 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
           child: MclashAuroraOrb(
             connected: connected,
             busy: busy,
-            enabled: !blocked,
+            enabled: !blocked && !disconnecting,
             tapKey: const ValueKey('home-connect-card-tap'),
             semanticLabel: statusHint.isEmpty ? statusTitle : statusHint,
             onTap: () => _toggleConnection(!switchOn),
@@ -684,7 +696,7 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
     if (start == null) {
       return 0;
     }
-    return DateTime.now().difference(start).inSeconds;
+    return HomeScreenWidgetPart1.debugNow().difference(start).inSeconds;
   }
 
   Future<void> _onInitAllFinish() async {
@@ -868,6 +880,7 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
       _pendingState = null;
     }
     if (_state == state) {
+      _syncConnectedTicker();
       if (hadPending && mounted) {
         setState(() {});
       }
@@ -875,7 +888,7 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
     }
     _state = state;
     if (state == FlutterVpnServiceState.connected) {
-      _connectedAt ??= DateTime.now();
+      _connectedAt ??= HomeScreenWidgetPart1.debugNow();
     } else if (state == FlutterVpnServiceState.disconnected) {
       _connectedAt = null;
     }
@@ -901,18 +914,47 @@ class _HomeScreenWidgetPart1 extends State<HomeScreenWidgetPart1> {
       return;
     }
     setState(() {});
+    _syncConnectedTicker();
+  }
+
+  /// Keep the "Connected mm:ss" label alive while the VPN is up.
+  ///
+  /// The periodic state poll intentionally ignores unchanged state events, so
+  /// nothing else rebuilds the home while the connection sits idle. Without
+  /// this ticker the elapsed time froze at 00:00 until an unrelated event
+  /// (node switch, traffic update, resume) rebuilt the widget.
+  void _syncConnectedTicker() {
+    final shouldTick =
+        mounted &&
+        _state == FlutterVpnServiceState.connected &&
+        !AppLifecycleStateNofity.isPaused();
+    if (!shouldTick) {
+      _timerConnectedTicker?.cancel();
+      _timerConnectedTicker = null;
+      return;
+    }
+    _timerConnectedTicker ??= Timer.periodic(const Duration(seconds: 1), (_) {
+      if (!mounted ||
+          _state != FlutterVpnServiceState.connected ||
+          AppLifecycleStateNofity.isPaused()) {
+        return;
+      }
+      setState(() {});
+    });
   }
 
   Future<void> _onStateResumed() async {
     _checkState();
     _startStateCheckTimer();
     _connectToCore();
+    _syncConnectedTicker();
 
     _updateProxyNow();
   }
 
   Future<void> _onStatePaused() async {
     _stopStateCheckTimer();
+    _syncConnectedTicker();
     if (Platform.isMacOS && SettingManager.getConfig().showTrayTraffic) {
       return;
     }
