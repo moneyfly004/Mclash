@@ -651,20 +651,21 @@ jobs:
           # Release notes are ENGLISH ONLY (product requirement).
           body: |
             ### New
-            - Rebuilt the connect experience around a one-tap power orb, floating navigation, and a
-              compact layout that keeps the quick country filters visible without scrolling.
-            - Added a redesigned node picker with refresh, test-all, search, automatic best-node
-              selection, and clearer latency / current-node / UDP labels.
-            - Made the active routing mode unmistakable: Rule / Global / TUN now use a filled accent
-              pill with a check mark.
+            - Includes the v0.0.14 Aurora connect experience: one-tap power orb, compact home layout,
+              floating navigation, a redesigned node picker, and filled routing-mode pills.
             ### Fixed
-            - Direct mode no longer displays a stale pinned node as the current node.
-            - Keyboard focus, Enter/Space activation, and ripple feedback restored for the power orb,
-              cards, navigation, and mode selector.
-            - The connection screen now fits the default desktop window without pushing quick
-              countries below the fold.
-            - Includes all account/session, entitlement, data-directory, and Windows compatibility
-              fixes from v0.0.7.
+            - The connected timer now advances every second while connected; it could previously stay
+              frozen at 00:00 until another UI event rebuilt the header.
+            - Android: fixed a mode-switch / disconnect bug that could leave the OS VPN active and all
+              traffic blackholed after switching Rule <-> Global. The native service now guarantees a
+              fresh TUN fd after each restart, so the kernel always attaches and can tear down the TUN.
+            - Android: node health checks now stay active for the whole connection instead of only the
+              first 45 seconds, so nodes selected later via quick country or the picker are
+              automatically switched or failed open when they stop working.
+            - Quick-country chips now scale to show the full country name plus latency instead of
+              ellipsizing long English names.
+            - Tapping the power orb while connecting/reconnecting now cancels the connection; the orb
+              is disabled while disconnecting.
 
   # ---- 自动补跑 ----
   # GitHub 上偶发「job 被直接 cancel」「flutter-action 网络抖动 exit 56」这类
